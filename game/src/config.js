@@ -75,6 +75,7 @@ export const TOTAL_LEVELS = 12;
 export const SCORE = {
   gem: 100, key: 250, sigil: 300, oil: 40, heart: 150,
   stun: 60, bossHit: 400, bossDown: 1500, clear: 1000, secondLeft: 12,
+  lore: 200, portal: 25, gateDash: 50,
 };
 
 export function formatClock(seconds) {

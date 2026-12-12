@@ -7,6 +7,10 @@ import { bfsPath, cellIndex, makeRng } from './rng-maze.js';
 import { drawGame, boardGeometry, cellToPx, titleButtons } from './render.js';
 import { createInput } from './input.js';
 import { sfx, setMuted, isMuted } from './audio.js';
+import {
+  gateIsOpen, portalPartner, loreLineFor, medalFor,
+  PORTAL_COOLDOWN_SECONDS, PORTAL_TRIGGER_RADIUS,
+} from './mechanics.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -35,6 +39,8 @@ const state = {
   hearts: 4, maxHearts: 4,
   score: 0, scoreAtLevelStart: 0, best: loadBest(),
   gemsGot: 0, campaignGems: 0, hasKey: false, sigilsGot: 0,
+  loreGot: 0, campaignLore: 0, portalCooldown: 0, portalFx: 0,
+  lastMedal: '', gateDashArmed: false,
   timeLeft: 0, elapsed: 0, steps: 0, campaignSteps: 0,
   stamina: 1, pulseCooldown: 0, pulseFx: 0, hints: 3,
   hintPath: null, hintUntil: 0,
@@ -134,6 +140,10 @@ function startLevel(index, keepScore = true) {
   state.gemsGot = 0;
   state.hasKey = false;
   state.sigilsGot = 0;
+  state.loreGot = 0;
+  state.portalCooldown = 0;
+  state.portalFx = 0;
+  state.gateDashArmed = false;
   state.timeLeft = state.level.timeLimit;
   state.elapsed = 0;
   state.steps = 0;
@@ -182,6 +192,8 @@ function gameOver(reason) {
 function clearLevel() {
   const bonus = SCORE.clear + Math.ceil(state.timeLeft) * SCORE.secondLeft;
   addScore(bonus, state.level.exit, 'CLEAR');
+  state.lastMedal = medalFor(state.timeLeft, state.level.timeLimit);
+  state.campaignLore += state.loreGot;
   state.campaignGems += state.gemsGot;
   state.campaignSteps += state.steps;
   burst(state.level.exit.x + 0.5, state.level.exit.y + 0.5, '#8cffc1', 42, 150);
@@ -232,6 +244,15 @@ function collides(x, y) {
   if (door && !door.open) {
     if (Math.hypot(x - (door.x + 0.5), y - (door.y + 0.5)) < 0.62) return true;
   }
+  // A shut rune gate bars its cell — unless you are already inside it,
+  // so a gate closing on you never traps you: you can always walk out.
+  for (const gate of level.gates) {
+    if (gateIsOpen(gate, now)) continue;
+    const inside = Math.hypot(state.player.x - (gate.x + 0.5),
+      state.player.y - (gate.y + 0.5)) < 0.62;
+    if (!inside &&
+        Math.hypot(x - (gate.x + 0.5), y - (gate.y + 0.5)) < 0.62) return true;
+  }
   return false;
 }
 
@@ -261,8 +282,24 @@ function pathTo(target, allowDoorCell = false) {
   if (level.door && !level.door.open && !allowDoorCell) {
     blocked.add(cellIndex(level.cols, level.door.x, level.door.y));
   }
-  return bfsPath(level.cells, level.cols, level.rows,
+  // Click-to-walk and hint trails route around waystones: stepping on
+  // one is a deliberate choice, never an auto-path surprise. (If the
+  // target IS a waystone cell, allow it.)
+  for (const portal of level.portals) {
+    if (!(portal.x === target.x && portal.y === target.y)) {
+      blocked.add(cellIndex(level.cols, portal.x, portal.y));
+    }
+  }
+  const path = bfsPath(level.cells, level.cols, level.rows,
     cellOf(state.player), target, blocked);
+  if (path) return path;
+  // A waystone on the only corridor: better a route through it than none.
+  const doorOnly = new Set();
+  if (level.door && !level.door.open && !allowDoorCell) {
+    doorOnly.add(cellIndex(level.cols, level.door.x, level.door.y));
+  }
+  return bfsPath(level.cells, level.cols, level.rows,
+    cellOf(state.player), target, doorOnly);
 }
 
 function walkTo(cell) {
@@ -414,6 +451,51 @@ function checkPickups() {
     say('The barred door grinds open.');
     sfx.door();
   }
+  // Lore tablets: score, a line of the Deep's history, and the
+  // completionist counter (36 across the campaign).
+  for (const tablet of level.lore) {
+    if (!tablet.taken && near(tablet)) {
+      tablet.taken = true;
+      state.loreGot += 1;
+      addScore(SCORE.lore, tablet, 'LORE');
+      burst(tablet.x + 0.5, tablet.y + 0.5, '#d3b8ff', 18, 95);
+      say(`Lore ${state.loreGot}/${level.lore.length} — ${loreLineFor(state.levelIndex, tablet.index)}`, 4.2);
+      sfx.sigil();
+    }
+  }
+  // Waystone portals: step on one, arrive at its twin across the maze.
+  // The cooldown keeps the arrival stone from bouncing you straight back.
+  if (state.portalCooldown <= 0) {
+    for (const portal of level.portals) {
+      if (Math.hypot(portal.x + 0.5 - state.player.x,
+          portal.y + 0.5 - state.player.y) < PORTAL_TRIGGER_RADIUS) {
+        const twin = portalPartner(level, portal);
+        if (!twin) break;
+        burst(state.player.x, state.player.y, '#7df0ff', 26, 130);
+        state.player.x = twin.x + 0.5;
+        state.player.y = twin.y + 0.5;
+        state.autoPath = null;
+        state.portalCooldown = PORTAL_COOLDOWN_SECONDS;
+        state.portalFx = 1;
+        addScore(SCORE.portal, twin, 'WAYSTONE');
+        burst(state.player.x, state.player.y, '#7df0ff', 26, 130);
+        markExplored();
+        say('The waystone folds the maze — you arrive at its twin.');
+        sfx.pulse();
+        break;
+      }
+    }
+  }
+  // Dashing through a rune gate in its warning shimmer pays a bonus:
+  // the gate rewards nerve, not just patience.
+  const pcNow = cellOf(state.player);
+  const inGate = level.gates.some((g) => g.x === pcNow.x && g.y === pcNow.y);
+  if (inGate && input.dashing()) state.gateDashArmed = true;
+  if (!inGate && state.gateDashArmed) {
+    state.gateDashArmed = false;
+    addScore(SCORE.gateDash, pcNow, 'GATE DASH');
+    say('Through the rune gate before it shut! +50');
+  }
   for (const trap of level.traps) {
     const pc = cellOf(state.player);
     const up = Math.sin(now * 2.2 + trap.phase) > 0.44;
@@ -501,6 +583,8 @@ function update(dt) {
   state.elapsed += dt;
   state.timeLeft -= dt;
   state.pulseCooldown = Math.max(0, state.pulseCooldown - dt);
+  state.portalCooldown = Math.max(0, state.portalCooldown - dt);
+  state.portalFx = Math.max(0, state.portalFx - dt * 1.8);
   state.lanternBoost = Math.max(0, state.lanternBoost - dt);
   state.player.invuln = Math.max(0, state.player.invuln - dt);
   refreshDerived();
@@ -658,11 +742,89 @@ const input = createInput(canvas, {
 });
 
 // Deterministic staging for screenshots: real game states, arranged so a
-// still frame shows the systems working. ?shot=cover|title|boss|win
+// still frame shows the systems working. All four shots are gameplay:
+// ?shot=cover|mossgate|boss|voidspire (title/win kept for debugging).
+function chartAround(level, cx, cy, r) {
+  for (let y = cy - r; y <= cy + r; y++) {
+    for (let x = cx - r; x <= cx + r; x++) {
+      if (x >= 0 && y >= 0 && x < level.cols && y < level.rows) {
+        level.explored.add(cellIndex(level.cols, x, y));
+      }
+    }
+  }
+}
+
+function chartSystems(level) {
+  // Chart the v2 systems so a still frame shows them working: both
+  // waystone portals, every lore tablet and every rune gate.
+  for (const p of [...level.portals, ...level.lore, ...level.gates]) {
+    chartAround(level, p.x, p.y, 1);
+  }
+}
+
 function stageShot(kind) {
   if (kind === 'title') {
     startLevel(0, false);
     state.mode = 'title';
+    return;
+  }
+  if (kind === 'mossgate') {
+    // First maze, early delve: map half-charted, key route visible,
+    // waystone and lore tablet already found.
+    state.hearts = 4;
+    startLevel(0, false);
+    state.score = 650;
+    state.scoreAtLevelStart = 650;
+    state.mode = 'playing';
+    const level = state.level;
+    const at = level.solution[Math.floor(level.solution.length * 0.38)];
+    state.player.x = at.x + 0.5;
+    state.player.y = at.y + 0.5;
+    level.solution.slice(0, Math.floor(level.solution.length * 0.62))
+      .forEach((c) => chartAround(level, c.x, c.y, 2));
+    chartSystems(level);
+    chartAround(level, level.key.x, level.key.y, 1);
+    state.gemsGot = 3;
+    level.gems.slice(0, 3).forEach((g) => { g.taken = true; });
+    state.loreGot = 1;
+    if (level.lore[0]) level.lore[0].taken = true;
+    state.steps = 84;
+    state.timeLeft = 118;
+    refreshDerived();
+    say('Mossgate — chart the map, find the brass key, mind the rune gate.', 30);
+    return;
+  }
+  if (kind === 'voidspire') {
+    // Final world, endgame: sigils lit, Warden down, EXIT beacon open,
+    // lore nearly complete — the campaign's last push, still in play.
+    state.hearts = 3;
+    startLevel(11, false);
+    state.score = 19840;
+    state.scoreAtLevelStart = 19840;
+    state.mode = 'playing';
+    const level = state.level;
+    level.cells.forEach((c) => level.explored.add(cellIndex(level.cols, c.x, c.y)));
+    level.key.taken = true;
+    state.hasKey = true;
+    if (level.door) level.door.open = true;
+    level.sigils.forEach((s) => { s.taken = true; });
+    state.sigilsGot = level.sigils.length;
+    if (level.boss) level.boss.down = true;
+    state.gemsGot = 11;
+    level.gems.slice(0, 11).forEach((g) => { g.taken = true; });
+    state.loreGot = 2;
+    level.lore.slice(0, 2).forEach((t) => { t.taken = true; });
+    const at = level.solution[Math.floor(level.solution.length * 0.8)];
+    state.player.x = at.x + 0.5;
+    state.player.y = at.y + 0.5;
+    state.steps = 296;
+    state.timeLeft = 131;
+    state.hints = 1;
+    refreshDerived();
+    const target = computeObjective();
+    state.hintPath = pathTo(target, false);
+    state.hintUntil = 1e9;
+    say('Warden down — the EXIT beacon burns green. Run!', 30);
     return;
   }
   if (kind === 'boss') {
@@ -689,6 +851,9 @@ function stageShot(kind) {
     if (level.door) level.door.open = true;
     level.sigils.forEach((s, i) => { if (i < 2) s.taken = true; });
     state.sigilsGot = 2;
+    chartSystems(level);
+    state.loreGot = 2;
+    level.lore.slice(0, 2).forEach((t) => { t.taken = true; });
     state.gemsGot = 7;
     state.steps = 212;
     state.timeLeft = 154;
@@ -755,6 +920,9 @@ function stageShot(kind) {
   });
   level.key.taken = true;
   state.hasKey = true;
+  chartSystems(level);
+  state.loreGot = 1;
+  if (level.lore[0]) level.lore[0].taken = true;
   state.gemsGot = 6;
   level.gems.slice(0, 6).forEach((g) => { g.taken = true; });
   state.steps = 147;

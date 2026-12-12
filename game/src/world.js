@@ -1,5 +1,6 @@
 // Level construction: where the exit, key, locked door, sigils, gems,
-// traps, sentinels and the boss guardian stand, and why each is reachable.
+// traps, sentinels, waystone portals, lore tablets, rune gates and the
+// boss guardian stand, and why each is reachable.
 
 import { levelSpec, WORLDS } from './config.js';
 import {
@@ -111,6 +112,37 @@ export function buildLevel(index, seed, difficulty) {
     .map((p) => ({ ...p, taken: false }));
   hearts.forEach(mark);
 
+  // Waystone portals: a linked pair, one in the maze's near half and one
+  // deep in the far half, both off the solution route so they are a
+  // route choice (shortcut or gamble), never a requirement. Solvability
+  // never depends on them: the key/door/exit chain above stands alone.
+  const portalNear = pickSpread(rng, allCells.filter((p) => {
+    const d = fromStart.dist[cellIndex(cols, p.x, p.y)];
+    return free(p) && d >= 4 && d <= Math.max(8, solution.length * 0.4);
+  }), 1, 0);
+  portalNear.forEach(mark);
+  const portalFar = pickSpread(rng, farCells.filter((p) =>
+    free(p) && fromStart.dist[cellIndex(cols, p.x, p.y)] >= solution.length * 0.62), 1, 0);
+  portalFar.forEach(mark);
+  const portals = [...portalNear, ...portalFar].map((p, i) => ({
+    ...p, id: i, phase: rng() * Math.PI * 2,
+  }));
+
+  // Lore tablets hide in dead ends the solution never visits: the
+  // completionist detour, three per maze.
+  const loreSpots = deadEnds(cells, cols, rows).filter(free);
+  const lore = pickSpread(rng, loreSpots.length >= 3 ? loreSpots : farCells.filter(free), 3, 4)
+    .map((p, i) => ({ ...p, taken: false, index: i }));
+  lore.forEach(mark);
+
+  // Rune gates cycle on the solution route past the door: timing gates
+  // that cost seconds if mistimed. Offsets stagger their rhythms.
+  const gateSpots = solution.filter((p, i) =>
+    i > solution.length * 0.3 && i < solution.length - 4 && free(p));
+  const gates = pickSpread(rng, gateSpots, spec.world >= 2 ? 3 : 2, 5)
+    .map((p, i) => ({ ...p, offset: i * 2.7 + rng() * 1.5 }));
+  gates.forEach(mark);
+
   const sentinelCount = spec.sentinels + difficulty.enemyBonus;
   const sentinelSpots = pickSpread(
     rng,
@@ -143,7 +175,7 @@ export function buildLevel(index, seed, difficulty) {
     cols, rows, cells, start, exit, solution,
     door, key: { ...key, taken: false },
     sigils: sigils.map((p) => ({ ...p, taken: false })),
-    gems, traps, oil, hearts, sentinels, boss,
+    gems, traps, oil, hearts, sentinels, boss, portals, lore, gates,
     timeLimit: Math.round(spec.baseTime * difficulty.timeScale),
     explored: new Set(),
   };

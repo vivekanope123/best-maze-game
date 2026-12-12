@@ -4,6 +4,7 @@
 
 import { VIEW, BOARD, PANEL, DIFFICULTIES, formatClock, formatScore } from './config.js';
 import { cellIndex } from './rng-maze.js';
+import { gateIsOpen, gateIsWarning, gateSecondsToChange, goldParSeconds } from './mechanics.js';
 
 export function boardGeometry(level) {
   // One cell is one square on screen; walls are drawn as thick segments
@@ -256,6 +257,82 @@ function drawBoss(ctx, x, y, r, time, boss, state) {
   ctx.fill();
 }
 
+// A waystone portal: twin cyan rings, labelled, with orbiting sparks so
+// the pair reads as one system across the maze.
+function drawWaystonePortal(ctx, x, y, r, time, phase) {
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, r * 2.2);
+  glow.addColorStop(0, 'rgba(125,240,255,0.55)');
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(x - r * 2.2, y - r * 2.2, r * 4.4, r * 4.4);
+  for (let i = 0; i < 2; i++) {
+    ctx.beginPath();
+    ctx.ellipse(x, y, r * (0.78 - i * 0.24), r * (0.98 - i * 0.3),
+      Math.sin(time * 2 + phase + i) * 0.3, 0, Math.PI * 2);
+    ctx.strokeStyle = i ? '#d3b8ff' : '#7df0ff';
+    ctx.lineWidth = 3 - i;
+    ctx.stroke();
+  }
+  for (let i = 0; i < 3; i++) {
+    const a = time * 2.4 + phase + i * (Math.PI * 2 / 3);
+    ctx.beginPath();
+    ctx.arc(x + Math.cos(a) * r * 0.95, y + Math.sin(a) * r * 1.1, 2.6, 0, Math.PI * 2);
+    ctx.fillStyle = '#bffcff';
+    ctx.fill();
+  }
+  text(ctx, 'WAYSTONE', x, y + r * 1.45, 9.5, '#7df0ff', 'center', 800);
+}
+
+// A lore tablet: carved stone slab with glowing script lines.
+function drawLoreTablet(ctx, x, y, r, time) {
+  const bob = Math.sin(time * 2 + x) * 1.5;
+  roundRect(ctx, x - r * 0.55, y - r * 0.75 + bob, r * 1.1, r * 1.5, 5);
+  ctx.fillStyle = '#3d3654';
+  ctx.fill();
+  ctx.strokeStyle = '#d3b8ff';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(211,184,255,0.85)';
+  ctx.lineWidth = 1.6;
+  for (let i = 0; i < 3; i++) {
+    ctx.beginPath();
+    ctx.moveTo(x - r * 0.34, y - r * 0.38 + i * r * 0.38 + bob);
+    ctx.lineTo(x + r * (0.34 - (i % 2) * 0.14), y - r * 0.38 + i * r * 0.38 + bob);
+    ctx.stroke();
+  }
+  text(ctx, 'LORE', x, y + r * 1.12, 9.5, '#d3b8ff', 'center', 800);
+}
+
+// A rune gate: stone frame, bars that rise as it shuts, warning shimmer
+// and countdown pips so the rhythm is readable at a glance.
+function drawRuneGate(ctx, x, y, cellR, time, gate) {
+  const open = gateIsOpen(gate, time);
+  const warning = gateIsWarning(gate, time);
+  const shut = open ? 0 : 1;
+  roundRect(ctx, x - cellR * 0.88, y - cellR * 0.95, cellR * 1.76, cellR * 1.9, 6);
+  ctx.fillStyle = warning ? 'rgba(90,60,20,0.55)' : 'rgba(20,26,38,0.55)';
+  ctx.fill();
+  ctx.strokeStyle = warning ? '#ffb26b' : open ? '#8cffc1' : '#ff8f8f';
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  for (let i = -2; i <= 2; i++) {
+    const bx = x + i * cellR * 0.34;
+    const top = y - cellR * 0.95;
+    const len = cellR * (0.35 + shut * 1.55);
+    ctx.fillStyle = open ? 'rgba(140,255,190,0.75)' : '#c8d6e8';
+    ctx.fillRect(bx - 2.2, top, 4.4, len);
+    ctx.beginPath();
+    ctx.moveTo(bx - 4, top + len);
+    ctx.lineTo(bx, top + len + 7);
+    ctx.lineTo(bx + 4, top + len);
+    ctx.fill();
+  }
+  const secs = Math.ceil(gateSecondsToChange(gate, time));
+  text(ctx, open ? `RUNE GATE ${secs}` : `SHUT ${secs}`,
+    x, y + cellR * 1.3, 9.5, warning ? '#ffb26b' : open ? '#8cffc1' : '#ff8f8f',
+    'center', 800);
+}
+
 function drawBoard(ctx, state, time) {
   const level = state.level;
   const world = level.world;
@@ -285,7 +362,7 @@ function drawBoard(ctx, state, time) {
     const seen = exploredCell(c.x, c.y);
     ctx.fillStyle = seen
       ? ((c.x + c.y) % 2 ? world.floorA : world.floorB)
-      : '#0a1216';
+      : '#12202b';
     ctx.fillRect(ox + c.x * cell, oy + c.y * cell, cell + 0.5, cell + 0.5);
     if (seen && (c.x * 7 + c.y * 13) % 9 === 0) {
       ctx.fillStyle = world.accent + '44';
@@ -319,9 +396,9 @@ function drawBoard(ctx, state, time) {
       ctx.stroke();
     }
   };
-  wallPass(cell * 0.34, (seen) => seen ? world.wallEdge : '#0d151c', cell * 0.05);
-  wallPass(cell * 0.27, (seen) => seen ? world.wall : '#16222c');
-  wallPass(cell * 0.10, (seen) => seen ? world.wallTop : '#1d2c38', -cell * 0.07);
+  wallPass(cell * 0.34, (seen) => seen ? world.wallEdge : '#16242f', cell * 0.05);
+  wallPass(cell * 0.27, (seen) => seen ? world.wall : '#24384a');
+  wallPass(cell * 0.10, (seen) => seen ? world.wallTop : '#33506a', -cell * 0.07);
 
   const at = (cx, cy) => cellToPx(geo, cx + 0.5, cy + 0.5);
   const cellR = cell / 2;
@@ -421,8 +498,35 @@ function drawBoard(ctx, state, time) {
       10, '#ffd166', 'center', 800);
   }
 
+  // waystone portals, lore tablets and rune gates (v2 systems)
+  for (const portal of level.portals) {
+    if (!exploredCell(portal.x, portal.y)) continue;
+    const p = at(portal.x, portal.y);
+    drawWaystonePortal(ctx, p.x, p.y, cellR * 0.62, time, portal.phase);
+  }
+  for (const tablet of level.lore) {
+    if (tablet.taken || !exploredCell(tablet.x, tablet.y)) continue;
+    const p = at(tablet.x, tablet.y);
+    drawLoreTablet(ctx, p.x, p.y, cellR * 0.55, time);
+  }
+  for (const gate of level.gates) {
+    if (!exploredCell(gate.x, gate.y)) continue;
+    const p = at(gate.x, gate.y);
+    drawRuneGate(ctx, p.x, p.y, cellR, time, gate);
+  }
+
   const ep = at(level.exit.x, level.exit.y);
-  drawPortal(ctx, ep.x, ep.y, cellR * 0.62, time, state.exitUnlocked, world.accent,
+  // exit beacon: a light column so the way out is findable across the
+  // board once charted, green when open, red while locked
+  if (exploredCell(level.exit.x, level.exit.y)) {
+    const beam = ctx.createLinearGradient(0, ep.y - cell * 3.2, 0, ep.y);
+    beam.addColorStop(0, 'rgba(0,0,0,0)');
+    beam.addColorStop(1, state.exitUnlocked
+      ? 'rgba(140,255,190,0.4)' : 'rgba(255,120,120,0.3)');
+    ctx.fillStyle = beam;
+    ctx.fillRect(ep.x - cellR * 0.4, ep.y - cell * 3.2, cellR * 0.8, cell * 3.2);
+  }
+  drawPortal(ctx, ep.x, ep.y, cellR * 0.72, time, state.exitUnlocked, world.accent,
     level.exit.y === 0);
 
   for (const enemy of level.sentinels) {
@@ -519,6 +623,17 @@ function drawMinimap(ctx, state, time) {
     dot(level.key.x, level.key.y, '#ffd166', 4);
   }
   if (level.door && !level.door.open) dot(level.door.x, level.door.y, '#c98a3d', 4);
+  for (const portal of level.portals) {
+    if (level.explored.has(cellIndex(level.cols, portal.x, portal.y))) {
+      dot(portal.x, portal.y, '#7df0ff', 4);
+    }
+  }
+  for (const tablet of level.lore) {
+    if (!tablet.taken &&
+        level.explored.has(cellIndex(level.cols, tablet.x, tablet.y))) {
+      dot(tablet.x, tablet.y, '#d3b8ff', 3.5);
+    }
+  }
   const blink = 3.6 + Math.sin(time * 6) * 1.1;
   dot(Math.floor(state.player.x), Math.floor(state.player.y), '#ffe9a8', blink);
   const pct = Math.round(100 * level.explored.size / (level.cols * level.rows));
@@ -591,15 +706,16 @@ function drawPanel(ctx, state, time) {
   panelBox(ctx, PANEL.x, ly2, PANEL.width, PANEL.height - (ly2 - PANEL.y));
   text(ctx, 'LEGEND · CONTROLS', PANEL.x + 18, ly2 + 22, 13, '#ffd98a', 'left', 800);
   const rows = [
-    ['◆ gem +100', '⚿ key opens door'],
+    ['◆ gem +100 · ▤ lore +200', '⚿ key opens door'],
+    ['◎ waystone = portal pair', '▦ rune gate cycles shut'],
     ['✦ sigil weakens boss', '▲ spikes hurt'],
     ['WASD / arrows move', 'SHIFT dash · SPACE pulse'],
     ['Click / tap: walk there', 'T trail hint · H help'],
     ['P pause · R restart', 'M mute · 1/2/3 difficulty'],
   ];
   rows.forEach((row, i) => {
-    text(ctx, row[0], PANEL.x + 18, ly2 + 46 + i * 19, 12, 'rgba(244,236,216,0.88)', 'left', 600);
-    text(ctx, row[1], PANEL.x + 168, ly2 + 46 + i * 19, 12, 'rgba(244,236,216,0.88)', 'left', 600);
+    text(ctx, row[0], PANEL.x + 18, ly2 + 44 + i * 17.5, 11.5, 'rgba(244,236,216,0.88)', 'left', 600);
+    text(ctx, row[1], PANEL.x + 172, ly2 + 44 + i * 17.5, 11.5, 'rgba(244,236,216,0.88)', 'left', 600);
   });
 }
 
@@ -617,8 +733,11 @@ function drawTopBar(ctx, state) {
   for (let i = 0; i < state.maxHearts; i++) {
     drawHeart(ctx, 948 + i * 27, 46, 10.5, i < state.hearts);
   }
-  text(ctx, `◆ ${state.gemsGot}/${level.gems.length}  ⚿ ${state.hasKey ? 'KEY' : '—'}  ✦ ${state.sigilsGot}/${level.sigils.length || 0}  steps ${Math.floor(state.steps)}`,
-    1152, 46, 13, 'rgba(244,236,216,0.9)', 'center', 700);
+  text(ctx, `◆ ${state.gemsGot}/${level.gems.length}  ⚿ ${state.hasKey ? 'KEY' : '—'}  ✦ ${state.sigilsGot}/${level.sigils.length || 0}  ▤ lore ${state.loreGot}/${level.lore.length}  steps ${Math.floor(state.steps)}`,
+    1246, 38, 12, 'rgba(244,236,216,0.9)', 'right', 700);
+  text(ctx, `★ gold medal: finish with ${formatClock(goldParSeconds(level.timeLimit))} left`,
+    1246, 58, 11.5, state.timeLeft >= goldParSeconds(level.timeLimit)
+      ? '#ffd166' : 'rgba(255,255,255,0.45)', 'right', 700);
 }
 
 export function titleButtons() {
@@ -642,7 +761,8 @@ function drawTitle(ctx, state, time) {
   const features = [
     'Chart a map that fills as you explore — the EXIT is marked, the route is not.',
     'Brass keys, barred doors, spike traps, hunting sentinels and sigil boss gates.',
-    'Every run is timed and counted: gems, steps, hints and seconds all score.',
+    'Waystone portals, cycling rune gates and 36 hidden lore tablets to collect.',
+    'Every run is timed and counted: gems, lore, steps, hints, seconds and medals score.',
   ];
   features.forEach((f, i) =>
     text(ctx, f, VIEW.width / 2, 292 + i * 27, 15.5, 'rgba(244,236,216,0.88)', 'center', 600));
@@ -693,12 +813,15 @@ function drawHelp(ctx) {
     ['Trail hint', 'T — spends a hint to draw the route to your objective'],
     ['Goal', 'Brass key → barred door → EXIT portal, before the clock dies'],
     ['Boss gates', 'Light all 3 sigils, then pulse the Hollow Warden down'],
+    ['Waystones', 'Step on a cyan waystone to arrive at its twin across the maze'],
+    ['Rune gates', 'They cycle open/shut on a countdown — wait, or dash through for +50'],
+    ['Lore + medals', '3 lore tablets hide per maze (+200); finish fast for gold/silver/bronze'],
     ['Costs', 'Spikes, sentinels and the clock all take hearts or time'],
     ['Pause / restart', 'P pauses · R restarts the level · M mutes · H closes this'],
   ];
   rows.forEach((row, i) => {
-    text(ctx, row[0], 380, 205 + i * 44, 16, '#ffd98a', 'left', 800);
-    wrapTextLeft(ctx, row[1], 545, 205 + i * 44, 370, 14.5);
+    text(ctx, row[0], 380, 198 + i * 37, 15, '#ffd98a', 'left', 800);
+    wrapTextLeft(ctx, row[1], 545, 198 + i * 37, 370, 13.5);
   });
   text(ctx, 'Press H or click anywhere to return', VIEW.width / 2, 575, 15, '#8cffc1', 'center', 700);
 }
@@ -795,8 +918,9 @@ export function drawGame(ctx, state, time) {
     drawEndPanel(ctx, state, 'LEVEL CLEAR ✦',
       `${world.name} ${state.level.spec.label} charted and escaped`,
       [
+        ['Medal', state.lastMedal || 'CLEAR'],
         ['Time left', formatClock(state.timeLeft)],
-        ['Gems', `${state.gemsGot} / ${state.level.gems.length}`],
+        ['Gems · lore', `${state.gemsGot}/${state.level.gems.length} · ${state.loreGot}/${state.level.lore.length}`],
         ['Steps taken', String(Math.floor(state.steps))],
         ['Map charted', `${Math.round(100 * state.level.explored.size / (state.level.cols * state.level.rows))}%`],
         ['Score', formatScore(state.score)],
@@ -822,7 +946,7 @@ export function drawGame(ctx, state, time) {
         ['Final score', formatScore(state.score)],
         ['Difficulty', state.difficulty.label],
         ['Total steps', String(Math.floor(state.campaignSteps))],
-        ['Gems gathered', String(state.campaignGems)],
+        ['Gems · lore gathered', `${state.campaignGems} · ${state.campaignLore}/36`],
         ['Best score', formatScore(Math.max(state.best, state.score))],
       ],
       'ENTER — delve again · ESC — title', '#ffd98a');
