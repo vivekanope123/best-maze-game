@@ -2,7 +2,7 @@
 // Rendering lives in render.js, input in input.js, levels in world.js.
 
 import {
-  VIEW, DIFFICULTIES, TOTAL_LEVELS, SCORE,
+  VIEW, DIFFICULTIES, TOTAL_LEVELS, SCORE, RUN_MODES, GENERATOR_LABELS,
   COMBO_WINDOW_SECONDS, comboMultiplier,
 } from './config.js';
 import { buildLevel, tileGrid, cellOf } from './world.js';
@@ -14,6 +14,7 @@ import { createInput } from './input.js';
 import { sfx, setMuted, isMuted } from './audio.js';
 import {
   gateIsOpen, portalPartner, loreLineFor, medalFor, achievementById,
+  TOOLS, toolById, UPGRADES, upgradeById,
   PORTAL_COOLDOWN_SECONDS, PORTAL_TRIGGER_RADIUS,
 } from './mechanics.js';
 
@@ -26,7 +27,7 @@ const statusEl = document.getElementById('status');
 const params = new URLSearchParams(location.search);
 // The campaign seed decides every maze. ?seed=N pins it, ?daily=1 (or
 // pressing D on the title) uses today's date, so everyone who delves
-// today races the same fifteen mazes — and the same ghost rules.
+// today races the same thirty-six mazes — and the same ghost rules.
 function dailySeed() {
   const d = new Date();
   return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
@@ -88,6 +89,13 @@ const state = {
   combo: 0, comboTimer: 0,
   moth: { x: 1.5, y: 1.5, angle: 0 }, mothGems: 0, mothFxAt: 0,
   channel: 0, channelShrine: null, relicsGot: 0,
+  // v5 systems: keeper tools, upgrade drafts, run modes, new hunters.
+  runMode: params.get('mode') && RUN_MODES[params.get('mode')]
+    ? params.get('mode') : 'campaign',
+  endlessDepth: 0,
+  belt: {}, // toolId -> count
+  shield: false, freezeTimer: 0, magnetTimer: 0, phaseTimer: 0,
+  upgrades: new Set(), draftChoices: [], toolsUsed: 0,
 };
 
 let now = 0;
@@ -110,6 +118,105 @@ function unlockAchievement(id) {
   state.toastUntil = now + 3.6;
   burst(state.player.x, state.player.y, '#ffd166', 30, 140);
   sfx.sigil();
+}
+
+function hasUpgrade(id) { return state.upgrades.has(id); }
+function allHunters() {
+  const L = state.level;
+  return [...L.sentinels, ...L.wisps, ...L.stalkers, ...L.patrollers,
+    ...L.ambushers];
+}
+
+// Keeper tools: spend from the belt with keys 1-6.
+function useTool(index) {
+  if (state.mode !== 'playing') return;
+  const tool = TOOLS[index];
+  if (!tool || !(state.belt[tool.id] > 0)) {
+    if (tool) say(`No ${tool.label} on your belt — find one in the maze.`);
+    return;
+  }
+  state.belt[tool.id] -= 1;
+  state.toolsUsed += 1;
+  unlockAchievement('tool-user');
+  const L = state.level;
+  if (tool.id === 'frost') {
+    state.freezeTimer = 4;
+    const frozen = allHunters().filter((e) => !e.gone).length +
+      (L.boss && !L.boss.down ? 1 : 0);
+    if (frozen >= 5) unlockAchievement('frost-bell');
+    burst(state.player.x, state.player.y, '#bfe9ff', 44, 170);
+    say(`❄ Frost Bell — ${frozen} hunters frozen for 4s!`, 3);
+    sfx.sigil();
+  } else if (tool.id === 'flare') {
+    L.cells.forEach((c) => L.explored.add(cellIndex(L.cols, c.x, c.y)));
+    burst(state.player.x, state.player.y, '#fff3c4', 50, 200);
+    say('☀ Chart Flare — the whole maze is charted!', 3);
+    sfx.clear();
+  } else if (tool.id === 'shield') {
+    state.shield = true;
+    say('⛨ Aegis Charm raised — the next hit is blocked.', 3);
+    sfx.key();
+  } else if (tool.id === 'magnet') {
+    state.magnetTimer = 8;
+    say('🧲 Gem Magnet humming — gems drift to you for 8s.', 3);
+    sfx.gem();
+  } else if (tool.id === 'sand') {
+    state.timeLeft += 25;
+    say('⏳ Hourglass Sand — +25 seconds on the clock.', 3);
+    sfx.key();
+  } else if (tool.id === 'phase') {
+    state.phaseTimer = 3;
+    say('👻 Phase Boots — walk through walls for 3s!', 3);
+    sfx.pulse();
+  }
+}
+
+// Upgrade draft: after a boss gate, choose 1 of 3 permanent upgrades.
+function offerDraft() {
+  const pool = UPGRADES.filter((u) => !state.upgrades.has(u.id));
+  if (!pool.length) return false;
+  const rng = makeRng(campaignSeed * 31 + state.levelIndex * 101 +
+    state.upgrades.size * 7 + 5);
+  const choices = [];
+  const copy = pool.slice();
+  while (choices.length < Math.min(3, copy.length)) {
+    choices.push(copy.splice(Math.floor(rng() * copy.length), 1)[0]);
+  }
+  state.draftChoices = choices;
+  state.mode = 'draft';
+  return true;
+}
+
+function chooseDraft(index) {
+  const choice = state.draftChoices[index];
+  if (!choice) return;
+  state.upgrades.add(choice.id);
+  state.draftChoices = [];
+  addScore(SCORE.draft, state.player, 'UPGRADE DRAFTED');
+  unlockAchievement('drafter');
+  if (state.upgrades.size >= 6) unlockAchievement('full-build');
+  if (choice.id === 'extra-heart') {
+    state.maxHearts += 1;
+    state.hearts = Math.min(state.maxHearts, state.hearts + 1);
+  }
+  say(`${choice.icon} ${choice.label} drafted — ${choice.desc}.`, 3.6);
+  sfx.clear();
+  advanceAfterClear();
+}
+
+function advanceAfterClear() {
+  state.hearts = Math.min(state.maxHearts, state.hearts + 1);
+  if (state.runMode === 'endless') {
+    state.endlessDepth += 1;
+    if (state.endlessDepth >= 10) unlockAchievement('endless-10');
+    addScore(SCORE.endlessDepth, state.player, 'ENDLESS DEPTH');
+    campaignSeed += 1; // a fresh maze every depth, forever
+    startLevel(state.endlessDepth % TOTAL_LEVELS, true);
+  } else {
+    startLevel(state.levelIndex + 1, true);
+  }
+  state.mode = 'intro';
+  state.introUntil = now + 1.7;
 }
 
 // Ghost racing: your fastest clear of this exact maze (same seed,
@@ -174,7 +281,7 @@ function addScore(points, at, label) {
   let paid = points;
   if (chained) {
     state.combo += 1;
-    state.comboTimer = COMBO_WINDOW_SECONDS;
+    state.comboTimer = hasUpgrade('combo-grace') ? 7 : COMBO_WINDOW_SECONDS;
     const mult = comboMultiplier(state.combo);
     paid = points * mult;
     if (mult >= 4) unlockAchievement('combo-keeper');
@@ -186,6 +293,7 @@ function addScore(points, at, label) {
   } else if (at && label) {
     floater(at.x, at.y, `+${points} ${label}`);
   }
+  if (state.runMode === 'timetrial') paid *= 2;
   state.score += paid;
 }
 
@@ -222,7 +330,10 @@ function refreshDerived() {
     (!level.door || level.door.open) &&
     (!level.boss || level.boss.down);
   state.objective = computeObjective();
-  state.lanternRadius = state.difficulty.lantern + (state.lanternBoost > 0 ? 1.1 : 0);
+  state.lanternRadius = state.difficulty.lantern +
+    (state.lanternBoost > 0 ? 1.1 : 0) +
+    (hasUpgrade('bright-lantern') ? 0.7 : 0) -
+    (state.runMode === 'hardcore' ? 0.8 : 0);
 }
 
 function startLevel(index, keepScore = true) {
@@ -233,8 +344,13 @@ function startLevel(index, keepScore = true) {
     x: state.level.start.x + 0.5, y: state.level.start.y + 0.5,
     faceX: 1, invuln: 0,
   };
-  state.maxHearts = state.difficulty.hearts;
+  state.maxHearts = state.difficulty.hearts + (hasUpgrade('extra-heart') ? 1 : 0);
   if (!keepScore) {
+    state.belt = {};
+    state.shield = false;
+    state.upgrades = new Set();
+    state.toolsUsed = 0;
+    state.endlessDepth = 0;
     state.score = 0;
     state.campaignGems = 0;
     state.campaignSteps = 0;
@@ -248,13 +364,20 @@ function startLevel(index, keepScore = true) {
   state.portalCooldown = 0;
   state.portalFx = 0;
   state.gateDashArmed = false;
-  state.timeLeft = state.level.timeLimit;
+  state.timeLeft = Math.round(state.level.timeLimit *
+    (state.runMode === 'timetrial' ? 0.6 : 1)) +
+    (hasUpgrade('time-keeper') ? 15 : 0);
+  state.level.timeLimit = state.timeLeft;
   state.elapsed = 0;
   state.steps = 0;
   state.stamina = 1;
   state.pulseCooldown = 0;
   state.pulseFx = 0;
-  state.hints = state.difficulty.hints;
+  state.hints = state.runMode === 'hardcore' ? 0
+    : state.difficulty.hints + (hasUpgrade('hint-pouch') ? 2 : 0);
+  state.freezeTimer = 0;
+  state.magnetTimer = 0;
+  state.phaseTimer = 0;
   state.hintPath = null;
   state.autoPath = null;
   state.particles = [];
@@ -342,10 +465,13 @@ function clearLevel() {
   if (state.campaignLore >= 10) unlockAchievement('lorekeeper');
   if (state.campaignGems >= 40) unlockAchievement('gem-hoard');
   if (state.levelIndex === 14) unlockAchievement('dawn');
-  if (state.levelIndex >= TOTAL_LEVELS - 1) unlockAchievement('gloam-crown');
+  if (state.levelIndex >= 18) unlockAchievement('deep-six');
+  if (state.runMode === 'hardcore') unlockAchievement('hardcore-clear');
+  if (state.levelIndex === 17) unlockAchievement('gloam-crown');
+  if (state.levelIndex >= TOTAL_LEVELS - 1) unlockAchievement('lastlight');
   burst(state.level.exit.x + 0.5, state.level.exit.y + 0.5, '#8cffc1', 42, 150);
   sfx.clear();
-  if (state.levelIndex >= TOTAL_LEVELS - 1) {
+  if (state.runMode !== 'endless' && state.levelIndex >= TOTAL_LEVELS - 1) {
     state.mode = 'victory';
     if (state.score > state.best) {
       state.best = state.score;
@@ -358,6 +484,14 @@ function clearLevel() {
 
 function hurt(source) {
   if (state.player.invuln > 0 || state.mode !== 'playing') return;
+  if (state.shield) {
+    state.shield = false;
+    state.player.invuln = 1.8;
+    burst(state.player.x, state.player.y, '#8fe8ff', 26, 140);
+    say('⛨ The Aegis Charm shatters — hit blocked!');
+    sfx.stun();
+    return;
+  }
   state.hearts -= 1;
   state.hurtThisLevel = true;
   state.channel = 0; // a hit breaks any relic channel
@@ -381,6 +515,10 @@ function hurt(source) {
 
 // Circle (in cell units) against wall tiles and the locked door.
 function collides(x, y) {
+  if (state.phaseTimer > 0) {
+    const level = state.level;
+    return x < 0.3 || y < 0.3 || x > level.cols - 0.3 || y > level.rows - 0.3;
+  }
   const level = state.level;
   const tw = level.cols * 2 + 1;
   // Cell-unit centre (cx + 0.5) is tile-grid centre (2cx + 1.5).
@@ -413,8 +551,8 @@ function collides(x, y) {
 function movePlayer(dx, dy, dt) {
   const p = state.player;
   const dashing = input.dashing() && state.stamina > 0.02 && (dx || dy);
-  const speed = dashing ? 5.6 : 3.55;
-  if (dashing) state.stamina = Math.max(0, state.stamina - dt * 0.55);
+  const speed = (dashing ? 5.6 : 3.55) * (hasUpgrade('swift-boots') ? 1.12 : 1);
+  if (dashing) state.stamina = Math.max(0, state.stamina - dt * (hasUpgrade('deep-lungs') ? 0.33 : 0.55));
   else state.stamina = Math.min(1, state.stamina + dt * 0.34);
   const nx = p.x + dx * speed * dt;
   const ny = p.y + dy * speed * dt;
@@ -500,14 +638,14 @@ function followAutoPath(dt) {
 
 function pulse() {
   if (state.mode !== 'playing' || state.pulseCooldown > 0) return;
-  state.pulseCooldown = 2.2;
+  state.pulseCooldown = hasUpgrade('quick-pulse') ? 1.32 : 2.2;
   state.pulseFx = 1;
   sfx.pulse();
   burst(state.player.x, state.player.y, '#ffe9a8', 22, 130);
   let stunned = 0;
   for (const enemy of state.level.sentinels) {
     if (Math.hypot(enemy.x - state.player.x, enemy.y - state.player.y) < 2.7) {
-      enemy.stun = 3;
+      enemy.stun = hasUpgrade('strong-pulse') ? 6 : 3;
       stunned += 1;
       addScore(SCORE.stun, enemy, 'STUN');
     }
@@ -523,6 +661,26 @@ function pulse() {
       addScore(SCORE.wispStun, wisp, 'WISP SCATTERED');
       burst(wisp.x, wisp.y, '#a8f0ff', 26, 150);
       unlockAchievement('wisp-scatter');
+    }
+  }
+  for (const [list, score, label, ach] of [
+    [state.level.stalkers, SCORE.stalkerStun, 'STALKER STUNNED', 'stalker-blind'],
+    [state.level.patrollers, SCORE.patrollerStun, 'PATROLLER STUNNED', 'patrol-breaker'],
+    [state.level.ambushers, SCORE.ambusherStun, 'AMBUSHER STUNNED', 'ambush-turned'],
+  ]) {
+    for (const enemy of list) {
+      if (Math.hypot(enemy.x - state.player.x, enemy.y - state.player.y) < 2.9) {
+        enemy.stun = hasUpgrade('strong-pulse') ? 6 : 3;
+        enemy.alert = 0;
+        stunned += 1;
+        addScore(score, enemy, label);
+        burst(enemy.x, enemy.y, '#ffd166', 20, 130);
+        if (enemy.kind === 'ambusher' && now - enemy.foldedAt < 2) {
+          unlockAchievement(ach);
+        } else if (enemy.kind !== 'ambusher') {
+          unlockAchievement(ach);
+        }
+      }
     }
   }
   if (stunned) sfx.stun();
@@ -602,7 +760,7 @@ function checkPickups() {
     if (!gem.taken && near(gem)) {
       gem.taken = true;
       state.gemsGot += 1;
-      addScore(SCORE.gem, gem, 'GEM');
+      addScore(hasUpgrade('gem-sense') ? 150 : SCORE.gem, gem, 'GEM');
       burst(gem.x + 0.5, gem.y + 0.5, level.world.gem, 12, 80);
       sfx.gem();
     }
@@ -643,6 +801,17 @@ function checkPickups() {
       state.hearts = Math.min(state.maxHearts, state.hearts + 1);
       addScore(SCORE.heart, h, 'HEART');
       burst(h.x + 0.5, h.y + 0.5, '#ff5d73', 16, 90);
+      sfx.key();
+    }
+  }
+  for (const tool of level.tools) {
+    if (!tool.taken && near(tool)) {
+      tool.taken = true;
+      state.belt[tool.kind] = (state.belt[tool.kind] || 0) + 1;
+      const def = toolById(tool.kind);
+      addScore(SCORE.tool, tool, def.label.toUpperCase());
+      burst(tool.x + 0.5, tool.y + 0.5, '#8fe8ff', 18, 100);
+      say(`${def.icon} ${def.label} on your belt (key ${TOOLS.indexOf(def) + 1}) — ${def.desc}.`, 3.2);
       sfx.key();
     }
   }
@@ -744,7 +913,7 @@ function updateMoth(dt) {
   }
   for (const gem of state.level.gems) {
     if (gem.taken) continue;
-    if (Math.hypot(gem.x + 0.5 - moth.x, gem.y + 0.5 - moth.y) < 0.52) {
+    if (Math.hypot(gem.x + 0.5 - moth.x, gem.y + 0.5 - moth.y) < (hasUpgrade('moth-bond') ? 1.05 : 0.52)) {
       gem.taken = true;
       state.gemsGot += 1;
       state.mothGems += 1;
@@ -771,7 +940,7 @@ function updateShrines(dt) {
       state.channel = Math.min(state.channel, 0.01);
       say('Channeling the relic shrine — hold still…', 2.2);
     }
-    state.channel += dt / CHANNEL_SECONDS;
+    state.channel += dt / (hasUpgrade('shrine-patience') ? CHANNEL_SECONDS * 0.6 : CHANNEL_SECONDS);
     if (Math.random() < dt * 22) {
       burst(shrine.x + 0.5, shrine.y + 0.5, '#ffd166', 2, 55);
     }
@@ -780,7 +949,7 @@ function updateShrines(dt) {
       state.channel = 0;
       state.channelShrine = null;
       state.relicsGot += 1;
-      state.timeLeft += 20;
+      state.timeLeft += hasUpgrade('shrine-patience') ? 30 : 20;
       state.stamina = 1;
       addScore(SCORE.relic, shrine, 'RELIC');
       burst(shrine.x + 0.5, shrine.y + 0.5, '#ffd166', 44, 170);
@@ -808,11 +977,33 @@ function updateEnemy(enemy, dt, isBoss) {
   enemy.repath -= dt;
   if (enemy.repath <= 0) {
     enemy.repath = 0.75 + Math.random() * 0.4;
+    // Stalkers hunt by sight cone: they only chase inside their facing
+    // cone with clear corridor sight; patrollers hold their round
+    // unless you stray close; ambushers always know roughly where.
+    let seesPlayer = true;
+    if (enemy.kind === 'stalker') {
+      const angTo = Math.atan2(state.player.y - enemy.y,
+        state.player.x - enemy.x);
+      let diff = Math.abs(angTo - (enemy.face || 0)) % (Math.PI * 2);
+      if (diff > Math.PI) diff = Math.PI * 2 - diff;
+      seesPlayer = diff < 0.85 && distToPlayer < 7.5;
+      enemy.alert = seesPlayer ? 1 : Math.max(0, (enemy.alert || 0) - 0.4);
+    }
     const chaseRange = isBoss
       ? (state.sigilsGot >= level.sigils.length ? 9 : 4.2)
-      : enemy.kind === 'wisp' ? 9.5 : 6.5;
+      : enemy.kind === 'wisp' ? 9.5
+      : enemy.kind === 'stalker' ? (seesPlayer ? 7.5 : 1.6)
+      : enemy.kind === 'patroller' ? 2.6
+      : enemy.kind === 'ambusher' ? 8 : 6.5;
     let target;
     if (distToPlayer < chaseRange) target = cellOf(state.player);
+    else if (enemy.kind === 'patroller' && enemy.posts) {
+      const post = enemy.posts[enemy.postIndex % enemy.posts.length];
+      if (Math.hypot(enemy.x - (post.x + 0.5), enemy.y - (post.y + 0.5)) < 0.7) {
+        enemy.postIndex += 1;
+      }
+      target = enemy.posts[enemy.postIndex % enemy.posts.length];
+    }
     else if (isBoss) target = enemy.home;
     else {
       const rng = makeRng(Math.floor(now * 10) + enemy.home.x * 31 + enemy.home.y);
@@ -837,7 +1028,9 @@ function updateEnemy(enemy, dt, isBoss) {
     enemy.step += 1;
     return;
   }
-  const speed = enemy.speed * (distToPlayer < 3 ? 1.12 : 0.82);
+  const speed = enemy.speed * (distToPlayer < 3 ? 1.12 : 0.82) *
+    (enemy.alert ? 1.25 : 1);
+  enemy.face = Math.atan2(dy, dx);
   enemy.x += (dx / dist) * speed * dt;
   enemy.y += (dy / dist) * speed * dt;
 }
@@ -867,6 +1060,29 @@ function update(dt) {
   state.portalCooldown = Math.max(0, state.portalCooldown - dt);
   state.portalFx = Math.max(0, state.portalFx - dt * 1.8);
   state.lanternBoost = Math.max(0, state.lanternBoost - dt);
+  state.freezeTimer = Math.max(0, state.freezeTimer - dt);
+  state.magnetTimer = Math.max(0, state.magnetTimer - dt);
+  if (state.phaseTimer > 0) {
+    state.phaseTimer = Math.max(0, state.phaseTimer - dt);
+    const pc = cellOf(state.player);
+    const cell = state.level.cells[pc.y * state.level.cols + pc.x];
+    if (cell && cell.walls.filter(Boolean).length >= 2 &&
+        Math.hypot(state.player.x - (pc.x + 0.5),
+          state.player.y - (pc.y + 0.5)) > 0.42) {
+      unlockAchievement('phase-walker');
+    }
+  }
+  if (state.magnetTimer > 0) {
+    for (const gem of state.level.gems) {
+      if (gem.taken) continue;
+      const gx = gem.x + 0.5, gy = gem.y + 0.5;
+      const d = Math.hypot(gx - state.player.x, gy - state.player.y);
+      if (d < 3.2 && d > 0.05) {
+        gem.x += ((state.player.x - gx) / d) * dt * 2.4;
+        gem.y += ((state.player.y - gy) / d) * dt * 2.4;
+      }
+    }
+  }
   state.player.invuln = Math.max(0, state.player.invuln - dt);
   refreshDerived();
 
@@ -911,8 +1127,9 @@ function update(dt) {
   }
   state.ghostPos = ghostPositionAt(state.elapsed);
 
+  const frozen = state.freezeTimer > 0;
   for (const enemy of state.level.sentinels) {
-    updateEnemy(enemy, dt, false);
+    if (!frozen) updateEnemy(enemy, dt, false);
     if (Math.hypot(enemy.x - state.player.x, enemy.y - state.player.y) < 0.46) {
       if (state.player.invuln <= 0) enemy.stun = Math.max(enemy.stun, 1.2);
       hurt('sentinel');
@@ -933,7 +1150,7 @@ function update(dt) {
     if (wisp.trail.length > 26) wisp.trail.shift();
     for (const t of wisp.trail) t.life -= dt;
     wisp.trail = wisp.trail.filter((t) => t.life > 0);
-    updateEnemy(wisp, dt, false);
+    if (!frozen) updateEnemy(wisp, dt, false);
     if (Math.hypot(wisp.x - state.player.x, wisp.y - state.player.y) < 0.42) {
       // A touch burns — and burns the wisp out with it.
       if (state.player.invuln <= 0) {
@@ -943,9 +1160,34 @@ function update(dt) {
       hurt('wisp');
     }
   }
+  for (const hunter of [...state.level.stalkers,
+    ...state.level.patrollers, ...state.level.ambushers]) {
+    if (hunter.kind === 'ambusher' && !frozen) {
+      hunter.foldTimer -= dt;
+      if (hunter.foldTimer <= 0) {
+        hunter.foldTimer = 7 + Math.random() * 4;
+        hunter.foldedAt = now;
+        const ang = Math.random() * Math.PI * 2;
+        hunter.x = Math.max(0.5, Math.min(state.level.cols - 0.5,
+          state.player.x + Math.cos(ang) * 3.2));
+        hunter.y = Math.max(0.5, Math.min(state.level.rows - 0.5,
+          state.player.y + Math.sin(ang) * 3.2));
+        hunter.path = [];
+        burst(hunter.x, hunter.y, '#c8a8ff', 30, 150);
+        say('🌀 An ambusher folds in beside you — pulse it!', 2.4);
+        sfx.locked();
+      }
+    }
+    if (!frozen) updateEnemy(hunter, dt, false);
+    if (Math.hypot(hunter.x - state.player.x,
+        hunter.y - state.player.y) < 0.46) {
+      if (state.player.invuln <= 0) hunter.stun = Math.max(hunter.stun, 1.2);
+      hurt(hunter.kind);
+    }
+  }
   const boss = state.level.boss;
   if (boss && !boss.down) {
-    updateEnemy(boss, dt, true);
+    if (!frozen) updateEnemy(boss, dt, true);
     if (Math.hypot(boss.x - state.player.x, boss.y - state.player.y) < 0.78) {
       hurt('warden');
     }
@@ -972,10 +1214,15 @@ function onKey(key) {
     else if (key === '2') setDifficulty('delver');
     else if (key === '3') setDifficulty('nightmare');
     else if (key === 'enter' || key === ' ') beginCampaign();
+    else if (key === 'e') { state.runMode = 'endless'; beginCampaign(); say('♾ ENDLESS DELVE — depth after depth, scaling forever.', 3.4); }
+    else if (key === 't') { state.runMode = 'timetrial'; beginCampaign(); say('⏱ TIME TRIAL — 60% clock, double score.', 3.4); }
+    else if (key === 'x') { state.runMode = 'hardcore'; beginCampaign(); say('💀 HARDCORE — no minimap, no hints, thin light.', 3.4); }
+    else if (key === 'c') { state.runMode = 'campaign'; beginCampaign(); }
     else if (key === 'h') state.mode = 'help';
     else if (key === 'l') state.mode = 'select';
     else if (key === 'd') {
       campaignSeed = dailySeed();
+      state.runMode = 'daily';
       seedLabel = `daily delve ${campaignSeed}`;
       beginCampaign();
       say(`Daily delve ${campaignSeed} — same mazes for everyone today.`, 3.4);
@@ -1018,11 +1265,14 @@ function onKey(key) {
     state.mode = 'playing';
     return;
   }
+  if (state.mode === 'draft') {
+    if (key === '1' || key === '2' || key === '3') chooseDraft(Number(key) - 1);
+    return;
+  }
   if (state.mode === 'clear' && (key === 'enter' || key === ' ')) {
-    state.hearts = Math.min(state.difficulty.hearts, state.hearts + 1);
-    startLevel(state.levelIndex + 1, true);
-    state.mode = 'intro';
-    state.introUntil = now + 1.7;
+    // Boss gates pay a keeper upgrade draft before the next world.
+    if (state.level.spec.boss && offerDraft()) return;
+    advanceAfterClear();
     return;
   }
   if ((state.mode === 'over' || state.mode === 'victory') &&
@@ -1032,7 +1282,8 @@ function onKey(key) {
     return;
   }
   if (state.mode !== 'playing') return;
-  if (key === ' ') pulse();
+  if (key >= '1' && key <= '6') useTool(Number(key) - 1);
+  else if (key === ' ') pulse();
   else if (key === 't') useHint();
   else if (key === 'r') restartLevel();
   else if (key === 'l') state.mode = 'select';
@@ -1071,6 +1322,13 @@ function onPointerDown(point) {
     return;
   }
   if (state.mode === 'intro') { state.mode = 'playing'; return; }
+  if (state.mode === 'draft') {
+    const i = state.draftChoices.findIndex((_, k) =>
+      point.x >= 300 + k * 240 && point.x <= 520 + k * 240 &&
+      point.y >= 300 && point.y <= 500);
+    if (i >= 0) chooseDraft(i);
+    return;
+  }
   if (state.mode === 'clear') { onKey('enter'); return; }
   if (state.mode === 'over' || state.mode === 'victory') { onKey('enter'); return; }
   if (state.mode !== 'playing') return;
@@ -1123,7 +1381,7 @@ function chartSystems(level) {
   // Chart the v2/v4 systems so a still frame shows them working: both
   // waystone portals, every lore tablet, rune gate and relic shrine.
   for (const p of [...level.portals, ...level.lore, ...level.gates,
-    ...level.shrines]) {
+    ...level.shrines, ...level.tools]) {
     chartAround(level, p.x, p.y, 1);
   }
 }
@@ -1175,6 +1433,29 @@ function stageJuice(level, toastText) {
       color: 'rgba(255,233,168,0.95)', life: 0.55, maxLife: 0.55,
     });
   }
+  // v5 systems on show: full tool belt, drafted upgrades, and the new
+  // hunters closing in — stalker cone lit, ambusher mid-fold.
+  state.belt = { frost: 1, flare: 1, shield: 1, magnet: 2, sand: 1, phase: 1 };
+  state.shield = true;
+  state.upgrades = new Set(['bright-lantern', 'swift-boots', 'combo-grace',
+    'moth-bond', 'strong-pulse', 'gem-sense']);
+  const clampHX = (v) => Math.max(0.6, Math.min(level.cols - 0.6, v));
+  const clampHY = (v) => Math.max(0.6, Math.min(level.rows - 0.6, v));
+  level.stalkers.slice(0, 2).forEach((e, i) => {
+    e.x = clampHX(px + [-4.2, 4.6][i]);
+    e.y = clampHY(py + [-2.6, 2.8][i]);
+    e.face = Math.atan2(py - e.y, px - e.x);
+    e.alert = 1;
+  });
+  level.patrollers.slice(0, 2).forEach((e, i) => {
+    e.x = clampHX(px + [5.2, -5.4][i]);
+    e.y = clampHY(py + [-3.4, 0.8][i]);
+  });
+  level.ambushers.slice(0, 1).forEach((e) => {
+    e.x = clampHX(px + 2.6);
+    e.y = clampHY(py - 2.8);
+    e.foldedAt = now;
+  });
   burst(px, py - 1, '#ffd166', 18, 110);
   floater(px + 1, py - 1.4, '+360 WISP SCATTERED ×4', '#ffd166');
   floater(px - 1.6, py - 2.0, '+1200 SIGIL ×4', '#8cffc1');
@@ -1323,10 +1604,19 @@ function stageShot(kind) {
     say('The Warden ENRAGES at half health — faster, wisps called!', 30);
     return;
   }
+  if (kind === 'draft') {
+    state.hearts = 4;
+    startLevel(20, false);
+    state.score = 41260;
+    state.mode = 'playing';
+    state.upgrades = new Set(['bright-lantern', 'swift-boots', 'gem-sense']);
+    offerDraft();
+    return;
+  }
   if (kind === 'win') {
     state.hearts = 3;
-    startLevel(17, false);
-    state.score = 31480;
+    startLevel(35, false);
+    state.score = 91480;
     state.campaignSteps = 2864;
     state.campaignGems = 74;
     state.gemsGot = 11;
@@ -1351,7 +1641,7 @@ function stageShot(kind) {
   // racing, moth gathering, combo at x4, trail drawn. The densest
   // honest frame the game can show.
   state.hearts = 3;
-  startLevel(kind === 'play' ? 0 : 17, false);
+  startLevel(kind === 'play' ? 0 : 35, false);
   state.score = kind === 'play' ? 0 : 38920;
   state.scoreAtLevelStart = state.score;
   state.mode = 'playing';
@@ -1408,7 +1698,7 @@ function stageShot(kind) {
   state.hintPath = pathTo(target, false);
   state.hintUntil = 1e9;
   stageJuice(level, '★ ACHIEVEMENT — Mothlight: your moth gathered 5 gems (+500)');
-  say('Gloamspire boss gate — the Eclipse Warden enrages. Pulse it down!', 30);
+  say('Lastlight boss gate — the Lastlight Warden enrages. Pulse it down!', 30);
 }
 
 startLevel(0, false);
