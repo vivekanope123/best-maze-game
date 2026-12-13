@@ -135,6 +135,18 @@ export function buildLevel(index, seed, difficulty) {
     .map((p, i) => ({ ...p, taken: false, index: i }));
   lore.forEach(mark);
 
+  // Relic shrines: one per maze (two at a boss gate), hidden in far
+  // dead ends. Standing on the shrine channels its relic — seconds of
+  // standing still while sentinels hunt — for score, time and stamina.
+  // Optional, never required: the key/door/exit chain stands alone.
+  const shrineSpots = deadEnds(cells, cols, rows).filter((p) =>
+    free(p) && fromStart.dist[cellIndex(cols, p.x, p.y)] >= 7);
+  const shrines = pickSpread(
+    rng, shrineSpots.length ? shrineSpots : farCells.filter(free),
+    spec.boss ? 2 : 1, 8,
+  ).map((p, i) => ({ ...p, taken: false, phase: rng() * Math.PI * 2, id: i }));
+  shrines.forEach(mark);
+
   // Rune gates cycle on the solution route past the door: timing gates
   // that cost seconds if mistimed. Offsets stagger their rhythms.
   const gateSpots = solution.filter((p, i) =>
@@ -184,6 +196,9 @@ export function buildLevel(index, seed, difficulty) {
       hp: 3 + spec.world, maxHp: 3 + spec.world,
       path: [], step: 0, stun: 0, repath: 0,
       speed: 1.85 * difficulty.enemyScale, down: false,
+      // Phase II: below half health the Warden enrages — faster, and
+      // it calls a pair of gloam wisps to its side, once.
+      phase2: false,
     };
   }
 
@@ -194,6 +209,7 @@ export function buildLevel(index, seed, difficulty) {
     door, key: { ...key, taken: false },
     sigils: sigils.map((p) => ({ ...p, taken: false })),
     gems, traps, oil, hearts, sentinels, wisps, boss, portals, lore, gates,
+    shrines,
     timeLimit: Math.round(spec.baseTime * difficulty.timeScale),
     explored: new Set(),
   };

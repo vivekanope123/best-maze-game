@@ -20,10 +20,11 @@ export const DIFFICULTIES = {
   },
 };
 
-// Five worlds, three depths each. Depth 3 of every world is a boss gate:
-// three sigils must be lit before the guardian can be hurt. The fifth
-// world, Dawnspire, is where the delve climbs back toward morning —
-// bigger mazes, faster wisps, and the last Warden under a rose sky.
+// Six worlds, three depths each. Depth 3 of every world is a boss gate:
+// three sigils must be lit before the guardian can be hurt. Dawnspire is
+// where the delve climbs back toward morning — and Gloamspire, the sixth
+// world, is what waits past the dawn: an eclipse-dark crown of the Deep
+// where the biggest mazes and the oldest Warden keep the last lanterns.
 export const WORLDS = [
   {
     name: 'MOSSGATE', epithet: 'Roots remember every footstep',
@@ -55,6 +56,19 @@ export const WORLDS = [
     wall: '#8c4a5e', wallTop: '#e89a7d', wallEdge: '#240e1c', accent: '#ffc9a3',
     glow: '#fff3c4', gem: '#ffd166', enemy: '#ff9e7d',
   },
+  {
+    name: 'GLOAMSPIRE', epithet: 'Past the dawn, the eclipse keeps its own court',
+    sky: ['#101826', '#05080f'], floorA: '#1d2a3d', floorB: '#182334',
+    wall: '#3d5a7a', wallTop: '#8fd8e8', wallEdge: '#0a121e', accent: '#a8f0ff',
+    glow: '#fff6d8', gem: '#7df0ff', enemy: '#c8a8ff',
+  },
+];
+
+// Every world's Warden has a name and a temper. Below half health each
+// one enrages (Phase II): faster, red-ringed, and it calls wisps.
+export const WARDEN_NAMES = [
+  'WARDEN OF ROOTS', 'WARDEN OF EMBERS', 'WARDEN OF THE DROWNED BELL',
+  'WARDEN OF THE HOLLOW', 'WARDEN OF FIRST LIGHT', 'THE ECLIPSE WARDEN',
 ];
 
 export function levelSpec(index) {
@@ -80,15 +94,24 @@ export function levelSpec(index) {
   };
 }
 
-export const TOTAL_LEVELS = 15;
+export const TOTAL_LEVELS = 18;
 export const TOTAL_LORE = TOTAL_LEVELS * 3; // three tablets per maze
 
 export const SCORE = {
   gem: 100, key: 250, sigil: 300, oil: 40, heart: 150,
   stun: 60, wispStun: 90, bossHit: 400, bossDown: 1500, clear: 1000,
   secondLeft: 12, lore: 200, portal: 25, gateDash: 50,
-  achievement: 500, ghostBeat: 750,
+  achievement: 500, ghostBeat: 750, relic: 600, mothGem: 100,
 };
+
+// Combo chain: scoring plays inside the window stack the chain; every
+// three links raise the multiplier, up to x5. Let the window lapse and
+// the chain — and the multiplier — falls back to x1.
+export const COMBO_WINDOW_SECONDS = 4.5;
+export const COMBO_MAX_MULTIPLIER = 5;
+export function comboMultiplier(chain) {
+  return Math.min(COMBO_MAX_MULTIPLIER, 1 + Math.floor(chain / 3));
+}
 
 export function formatClock(seconds) {
   const s = Math.max(0, Math.ceil(seconds));

@@ -4,6 +4,7 @@
 
 import {
   VIEW, BOARD, PANEL, DIFFICULTIES, WORLDS, TOTAL_LEVELS, TOTAL_LORE,
+  WARDEN_NAMES, COMBO_WINDOW_SECONDS, comboMultiplier,
   formatClock, formatScore,
 } from './config.js';
 import { cellIndex } from './rng-maze.js';
@@ -275,20 +276,30 @@ function drawBoss(ctx, x, y, r, time, boss, state) {
     ctx.fillStyle = i < state.sigilsGot ? '#8cffc1' : '#ff6b6b';
     ctx.fill();
   }
-  // rotating rune ring, always turning: the Warden is a mechanism
+  // rotating rune ring, always turning: the Warden is a mechanism.
+  // In Phase II it spins twice as fast and burns red — enraged.
+  const enraged = boss.phase2 && !boss.down;
   ctx.save();
   ctx.translate(x, y);
-  ctx.rotate(time * 0.9);
+  ctx.rotate(time * (enraged ? 2.1 : 0.9));
   for (let i = 0; i < 8; i++) {
     const a = i * Math.PI / 4;
     ctx.beginPath();
-    ctx.arc(Math.cos(a) * r * 1.72, Math.sin(a) * r * 1.72, r * 0.1, 0, Math.PI * 2);
-    ctx.fillStyle = shielded ? '#ff8f8f' : '#ffd166';
-    ctx.globalAlpha = 0.8;
+    ctx.arc(Math.cos(a) * r * 1.72, Math.sin(a) * r * 1.72,
+      r * (enraged ? 0.14 : 0.1), 0, Math.PI * 2);
+    ctx.fillStyle = enraged ? '#ff4040' : shielded ? '#ff8f8f' : '#ffd166';
+    ctx.globalAlpha = 0.9;
     ctx.fill();
   }
   ctx.restore();
   ctx.globalAlpha = 1;
+  if (enraged) {
+    ctx.beginPath();
+    ctx.arc(x, y, r * 1.9 + Math.sin(time * 7) * 3, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255,64,64,0.65)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+  }
   if (shielded) {
     ctx.beginPath();
     ctx.arc(x, y, r * 1.55, 0, Math.PI * 2);
@@ -300,8 +311,10 @@ function drawBoss(ctx, x, y, r, time, boss, state) {
   }
   // name + health, clamped so a Warden lairing at the board edge
   // never pushes its nameplate off-screen
-  const labelX = Math.max(150, Math.min(790, x));
-  text(ctx, 'THE HOLLOW WARDEN', labelX, y - r * 2.15, 13, '#ffb3b3', 'center', 800);
+  const labelX = Math.max(170, Math.min(770, x));
+  const wardenName = WARDEN_NAMES[state.level.spec.world] || 'THE HOLLOW WARDEN';
+  text(ctx, enraged ? `${wardenName} · ENRAGED` : wardenName,
+    labelX, y - r * 2.15, 13, enraged ? '#ff8080' : '#ffb3b3', 'center', 800);
   const bw = r * 3.4;
   roundRect(ctx, labelX - bw / 2, y - r * 1.95, bw, 9, 4);
   ctx.fillStyle = 'rgba(0,0,0,0.65)';
@@ -385,6 +398,113 @@ function drawGhost(ctx, x, y, r, time, done) {
   ctx.restore();
   text(ctx, done ? 'GHOST · FINISHED' : 'GHOST', x, y - r * 1.65, 9.5,
     'rgba(191,233,255,0.95)', 'center', 800);
+}
+
+// The lantern moth: your companion, wings beating around the light.
+// It gathers gems it brushes; the sparkle trail is shed in main.js.
+function drawMoth(ctx, x, y, r, time) {
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, r * 2.3);
+  glow.addColorStop(0, 'rgba(255,233,168,0.75)');
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(x - r * 2.3, y - r * 2.3, r * 4.6, r * 4.6);
+  const flap = Math.sin(time * 26) * 0.75;
+  for (const side of [-1, 1]) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(side * (0.5 + flap * 0.55));
+    ctx.beginPath();
+    ctx.ellipse(side * r * 0.85, -r * 0.25, r * 0.95, r * 0.42, side * -0.5, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,217,138,0.88)';
+    ctx.fill();
+    ctx.strokeStyle = '#c47f1d';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(side * r * 0.7, r * 0.38, r * 0.62, r * 0.3, side * 0.6, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,180,120,0.8)';
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.beginPath();
+  ctx.ellipse(x, y, r * 0.3, r * 0.62, 0, 0, Math.PI * 2);
+  ctx.fillStyle = '#5c3d0e';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x, y - r * 0.55, r * 0.3, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffe3c2';
+  ctx.fill();
+  ctx.strokeStyle = '#5c3d0e';
+  ctx.lineWidth = 1.4;
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(x + side * r * 0.12, y - r * 0.78);
+    ctx.quadraticCurveTo(x + side * r * 0.55, y - r * 1.25,
+      x + side * r * 0.8, y - r * 1.05 + Math.sin(time * 9 + side) * 2);
+    ctx.stroke();
+  }
+  text(ctx, 'MOTH', x, y + r * 1.35, 9, '#ffd98a', 'center', 800);
+}
+
+// A relic shrine: stone pedestal, a relic gem turning above it inside
+// a gold ring. While channelled, the ring fills — stand still, mean it.
+function drawShrine(ctx, x, y, r, time, shrine, channelFrac) {
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, r * 2.4);
+  glow.addColorStop(0, 'rgba(255,209,102,0.6)');
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(x - r * 2.4, y - r * 2.4, r * 4.8, r * 4.8);
+  // pedestal steps
+  ctx.fillStyle = '#4a4238';
+  ctx.fillRect(x - r * 0.95, y + r * 0.55, r * 1.9, r * 0.32);
+  ctx.fillStyle = '#5d5346';
+  ctx.fillRect(x - r * 0.7, y + r * 0.22, r * 1.4, r * 0.36);
+  ctx.strokeStyle = '#ffd166';
+  ctx.lineWidth = 1.6;
+  ctx.strokeRect(x - r * 0.7, y + r * 0.22, r * 1.4, r * 0.36);
+  // turning relic gem
+  const bob = Math.sin(time * 2.6 + shrine.phase) * r * 0.12;
+  ctx.save();
+  ctx.translate(x, y - r * 0.45 + bob);
+  ctx.rotate(Math.sin(time * 1.8 + shrine.phase) * 0.35);
+  ctx.beginPath();
+  ctx.moveTo(0, -r * 0.62);
+  ctx.lineTo(r * 0.44, 0);
+  ctx.lineTo(0, r * 0.62);
+  ctx.lineTo(-r * 0.44, 0);
+  ctx.closePath();
+  ctx.fillStyle = '#ffd166';
+  ctx.fill();
+  ctx.strokeStyle = '#fff3c4';
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+  ctx.restore();
+  // orbit ring + channel progress
+  ctx.beginPath();
+  ctx.arc(x, y - r * 0.45, r * 0.92, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(255,209,102,0.4)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  if (channelFrac > 0) {
+    ctx.beginPath();
+    ctx.arc(x, y - r * 0.45, r * 0.92, -Math.PI / 2,
+      -Math.PI / 2 + channelFrac * Math.PI * 2);
+    ctx.strokeStyle = '#ffe9a8';
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    text(ctx, `CHANNELING ${Math.round(channelFrac * 100)}%`,
+      x, y - r * 1.75, 11, '#ffd166', 'center', 900);
+  }
+  for (let i = 0; i < 3; i++) {
+    const a = time * 2.2 + shrine.phase + i * (Math.PI * 2 / 3);
+    ctx.beginPath();
+    ctx.arc(x + Math.cos(a) * r * 0.92, y - r * 0.45 + Math.sin(a) * r * 0.92,
+      2.6, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffe9a8';
+    ctx.fill();
+  }
+  text(ctx, 'RELIC SHRINE', x, y + r * 1.3, 9.5, '#ffd166', 'center', 800);
 }
 
 // A waystone portal: twin cyan rings, labelled, with orbiting sparks so
@@ -532,7 +652,7 @@ function drawFloorArt(ctx, worldIndex, c, ox, oy, cell, world, time) {
     ctx.moveTo(0, -9 * u); ctx.lineTo(8 * u, 6 * u); ctx.lineTo(-8 * u, 6 * u);
     ctx.closePath();
     ctx.stroke();
-  } else { // dawn petals scattered on rose stone
+  } else if (worldIndex === 4) { // dawn petals scattered on rose stone
     for (let i = 0; i < 3; i++) {
       const a = (hash >> (i * 4)) % 6;
       ctx.save();
@@ -544,8 +664,70 @@ function drawFloorArt(ctx, worldIndex, c, ox, oy, cell, world, time) {
       ctx.fill();
       ctx.restore();
     }
+  } else { // gloam eclipse rings: a dark disc eating a ring of light
+    const pulse = 0.5 + Math.sin(time * 1.6 + c.x + c.y * 3) * 0.3;
+    ctx.beginPath();
+    ctx.arc(0, 0, 10 * u, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(168,240,255,${pulse})`;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(3 * u, -2 * u, 7.5 * u, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(5,8,15,0.85)';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(-6 * u, 7 * u, 1.8 * u, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(200,168,255,0.9)';
+    ctx.fill();
   }
   ctx.restore();
+}
+
+// Weather per world, drifting over the board: falling leaves, rising
+// forge embers, cathedral snow, void starfall, dawn petal drift and
+// Gloamspire's eclipse rain. Deterministic in time, so stills catch it.
+function drawWeather(ctx, worldIndex, ox, oy, boardW, boardH, time) {
+  const count = 42;
+  for (let i = 0; i < count; i++) {
+    const seedA = i * 197.3, seedB = i * 131.7;
+    let x, y;
+    if (worldIndex === 1) { // embers rise
+      x = ox + ((seedA + Math.sin(time * 1.3 + i) * 18 + boardW) % boardW);
+      y = oy + boardH - ((seedB + time * (26 + (i % 4) * 9)) % boardH);
+      ctx.fillStyle = i % 3 ? 'rgba(255,150,70,0.75)' : 'rgba(255,209,102,0.9)';
+      ctx.beginPath(); ctx.arc(x, y, 1.8 + (i % 3) * 0.7, 0, Math.PI * 2); ctx.fill();
+    } else if (worldIndex === 5) { // eclipse rain: slanted silver streaks
+      x = ox + ((seedA + time * 90) % (boardW + 60)) - 30;
+      y = oy + ((seedB + time * (150 + (i % 4) * 30)) % boardH);
+      ctx.strokeStyle = 'rgba(168,240,255,0.5)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 5, y + 15); ctx.stroke();
+    } else if (worldIndex === 3) { // void starfall twinkle
+      x = ox + (seedA % boardW);
+      y = oy + ((seedB + time * 12) % boardH);
+      const tw = 0.35 + Math.abs(Math.sin(time * 2.4 + i * 1.7)) * 0.65;
+      ctx.fillStyle = `rgba(211,184,255,${tw})`;
+      ctx.beginPath(); ctx.arc(x, y, 1.6 + (i % 3) * 0.6, 0, Math.PI * 2); ctx.fill();
+    } else { // leaves / snow / petals fall and sway
+      x = ox + ((seedA + Math.sin(time * 0.9 + i * 2.1) * 26 + boardW) % boardW);
+      y = oy + ((seedB + time * (20 + (i % 4) * 7)) % boardH);
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(time * (0.8 + (i % 3) * 0.4) + i);
+      ctx.beginPath();
+      if (worldIndex === 2) { // snowflake dot with cross
+        ctx.fillStyle = 'rgba(230,246,255,0.85)';
+        ctx.arc(0, 0, 2.2 + (i % 3) * 0.6, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.ellipse(0, 0, 5, 2.6, 0, 0, Math.PI * 2);
+        ctx.fillStyle = worldIndex === 0
+          ? 'rgba(159,232,177,0.65)' : 'rgba(255,201,163,0.75)';
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
 }
 
 function drawBoard(ctx, state, time) {
@@ -632,6 +814,7 @@ function drawBoard(ctx, state, time) {
     ctx.fill();
   }
   ctx.globalAlpha = 1;
+  drawWeather(ctx, level.spec.world, ox, oy, boardW, boardH, time);
 
   const at = (cx, cy) => cellToPx(geo, cx + 0.5, cy + 0.5);
   const cellR = cell / 2;
@@ -747,6 +930,12 @@ function drawBoard(ctx, state, time) {
     const p = at(gate.x, gate.y);
     drawRuneGate(ctx, p.x, p.y, cellR, time, gate);
   }
+  for (const shrine of level.shrines) {
+    if (shrine.taken || !exploredCell(shrine.x, shrine.y)) continue;
+    const p = at(shrine.x, shrine.y);
+    drawShrine(ctx, p.x, p.y, cellR * 0.62, time, shrine,
+      state.channelShrine === shrine ? state.channel : 0);
+  }
 
   const ep = at(level.exit.x, level.exit.y);
   // exit beacon: a light column so the way out is findable across the
@@ -813,6 +1002,8 @@ function drawBoard(ctx, state, time) {
 
   const pp = cellToPx(geo, state.player.x, state.player.y);
   drawPlayer(ctx, pp.x, pp.y, cellR * 0.55, time, state);
+  const mp = cellToPx(geo, state.moth.x, state.moth.y);
+  drawMoth(ctx, mp.x, mp.y, cellR * 0.4, time);
 
   // particles + floating score text
   for (const pt of state.particles) {
@@ -895,6 +1086,12 @@ function drawMinimap(ctx, state, time) {
       dot(tablet.x, tablet.y, '#d3b8ff', 3.5);
     }
   }
+  for (const shrine of level.shrines) {
+    if (!shrine.taken &&
+        level.explored.has(cellIndex(level.cols, shrine.x, shrine.y))) {
+      dot(shrine.x, shrine.y, '#ffd166', 4.5);
+    }
+  }
   const blink = 3.6 + Math.sin(time * 6) * 1.1;
   dot(Math.floor(state.player.x), Math.floor(state.player.y), '#ffe9a8', blink);
   const pct = Math.round(100 * level.explored.size / (level.cols * level.rows));
@@ -922,6 +1119,12 @@ function objectiveLines(state) {
       label: 'Pulse the Hollow Warden down',
     });
   }
+  if (level.shrines.length) {
+    lines.push({
+      done: state.relicsGot >= level.shrines.length,
+      label: `Channel relic shrines  ${state.relicsGot}/${level.shrines.length} (+20s)`,
+    });
+  }
   lines.push({ done: state.mode === 'clear', label: 'Reach the EXIT portal' });
   return lines;
 }
@@ -932,7 +1135,7 @@ function drawPanel(ctx, state, time) {
   panelBox(ctx, PANEL.x, y, PANEL.width, 176);
   text(ctx, 'OBJECTIVES', PANEL.x + 18, y + 24, 14, '#ffd98a', 'left', 800);
   const objectives = objectiveLines(state);
-  const objStep = objectives.length > 3 ? 18 : 24;
+  const objStep = objectives.length > 4 ? 15 : objectives.length > 3 ? 18 : 24;
   objectives.forEach((line, i) => {
     const ly = y + 44 + i * objStep;
     text(ctx, line.done ? '✓' : '○', PANEL.x + 22, ly, 16,
@@ -994,13 +1197,15 @@ function drawPanel(ctx, state, time) {
     ['◎ waystone = portal pair', '▦ rune gate cycles shut'],
     ['✦ sigil weakens boss', '▲ spikes hurt'],
     ['☄ wisp: fast, pulse scatters', '👻 ghost = your best clear'],
+    ['🦋 moth gathers gems', '🏺 shrine: stand + channel'],
+    ['🔥 combo chain pays ×5', 'Warden enrages at half HP'],
     ['WASD / arrows move', 'SHIFT dash · SPACE pulse'],
     ['Click / tap: walk there', 'T trail hint · H help'],
     ['P pause · R restart', 'L level map · D daily delve'],
   ];
   rows.forEach((row, i) => {
-    text(ctx, row[0], PANEL.x + 18, ly2 + 36 + i * 13.5, 10.5, 'rgba(244,236,216,0.88)', 'left', 600);
-    text(ctx, row[1], PANEL.x + 176, ly2 + 36 + i * 13.5, 10.5, 'rgba(244,236,216,0.88)', 'left', 600);
+    text(ctx, row[0], PANEL.x + 18, ly2 + 32 + i * 10.8, 10.5, 'rgba(244,236,216,0.88)', 'left', 600);
+    text(ctx, row[1], PANEL.x + 176, ly2 + 32 + i * 10.8, 10.5, 'rgba(244,236,216,0.88)', 'left', 600);
   });
 }
 
@@ -1018,7 +1223,7 @@ function drawTopBar(ctx, state) {
   for (let i = 0; i < state.maxHearts; i++) {
     drawHeart(ctx, 918 + i * 24, 46, 10, i < state.hearts);
   }
-  text(ctx, `◆ ${state.gemsGot}/${level.gems.length}  ⚿ ${state.hasKey ? 'KEY' : '—'}  ✦ ${state.sigilsGot}/${level.sigils.length || 0}  ▤ lore ${state.loreGot}/${level.lore.length}  steps ${Math.floor(state.steps)}`,
+  text(ctx, `◆ ${state.gemsGot}/${level.gems.length}  ⚿ ${state.hasKey ? 'KEY' : '—'}  ✦ ${state.sigilsGot}/${level.sigils.length || 0}  ▤ ${state.loreGot}/${level.lore.length}  🏺 ${state.relicsGot}/${level.shrines.length}  · ${Math.floor(state.steps)} steps`,
     1246, 38, 11.5, 'rgba(244,236,216,0.9)', 'right', 700);
   text(ctx, `★ gold medal: finish with ${formatClock(goldParSeconds(level.timeLimit))} left`,
     1246, 58, 11.5, state.timeLeft >= goldParSeconds(level.timeLimit)
@@ -1038,7 +1243,7 @@ export function titleActions() {
   ];
 }
 
-// Level-select map: five worlds down, three depths across, medal book
+// Level-select map: six worlds down, three depths across, medal book
 // shown on every cleared depth. Any depth can be entered directly.
 export function selectCells() {
   const cells = [];
@@ -1046,7 +1251,7 @@ export function selectCells() {
     const row = Math.floor(i / 3);
     const col = i % 3;
     cells.push({
-      index: i, x: 470 + col * 190, y: 168 + row * 84, w: 172, h: 70,
+      index: i, x: 470 + col * 190, y: 162 + row * 70, w: 172, h: 58,
     });
   }
   return cells;
@@ -1055,14 +1260,16 @@ export function selectCells() {
 function drawSelect(ctx, state, time) {
   overlayShade(ctx, 0.78);
   panelBox(ctx, 240, 78, 800, 564, 'rgba(7,13,18,0.96)');
-  text(ctx, '🗺 THE DELVE MAP', VIEW.width / 2, 118, 34, '#ffd98a', 'center', 900);
-  text(ctx, 'Fifteen mazes · five worlds · medals and ghosts remembered per depth',
-    VIEW.width / 2, 146, 14.5, 'rgba(244,236,216,0.85)', 'center', 600);
+  text(ctx, '🗺 THE DELVE MAP', VIEW.width / 2, 114, 34, '#ffd98a', 'center', 900);
+  text(ctx, 'Eighteen mazes · six worlds · medals and ghosts remembered per depth',
+    VIEW.width / 2, 140, 14.5, 'rgba(244,236,216,0.85)', 'center', 600);
   const medalIcon = { GOLD: '🥇 GOLD', SILVER: '🥈 SILVER', BRONZE: '🥉 BRONZE', CLEAR: '✓ CLEAR' };
+  const worldTag = ['world 1', 'world 2', 'world 3', 'world 4',
+    'the climb home', 'past the dawn'];
   for (let w = 0; w < WORLDS.length; w++) {
-    const wy = 168 + w * 84 + 35;
+    const wy = 162 + w * 70 + 29;
     text(ctx, WORLDS[w].name, 452, wy - 8, 16, WORLDS[w].accent, 'right', 900);
-    text(ctx, w === 4 ? 'the climb home' : `world ${w + 1}`, 452, wy + 14, 11,
+    text(ctx, worldTag[w], 452, wy + 13, 11,
       'rgba(255,255,255,0.55)', 'right', 600);
   }
   for (const cell of selectCells()) {
@@ -1077,9 +1284,9 @@ function drawSelect(ctx, state, time) {
     ctx.lineWidth = active ? 3 : 1.5;
     ctx.stroke();
     text(ctx, `${Math.floor(cell.index / 3) + 1}-${depth + 1}${depth === 2 ? ' · BOSS' : ''}`,
-      cell.x + cell.w / 2, cell.y + 22, 17, active ? '#ffd98a' : '#f4ecd8', 'center', 900);
+      cell.x + cell.w / 2, cell.y + 19, 16, active ? '#ffd98a' : '#f4ecd8', 'center', 900);
     text(ctx, medal ? medalIcon[medal] : '— uncharted —',
-      cell.x + cell.w / 2, cell.y + 46, 13,
+      cell.x + cell.w / 2, cell.y + 40, 12.5,
       medal ? '#ffd166' : 'rgba(255,255,255,0.5)', 'center', 700);
   }
   text(ctx, `★ achievements ${state.achievements.size}/${ACHIEVEMENTS.length} · ${state.difficulty.label} · ${state.seedLabel}`,
@@ -1098,13 +1305,14 @@ function drawTitle(ctx, state, time) {
   panelBox(ctx, 250, 92, 780, 536, 'rgba(7,13,18,0.94)');
   text(ctx, '🏮', VIEW.width / 2, 150 + Math.sin(time * 2) * 4, 44, '#ffd98a', 'center');
   text(ctx, 'LANTERN DEEP', VIEW.width / 2, 205, 58, '#ffd98a', 'center', 900);
-  text(ctx, 'Fifteen mazes. Five worlds. One small light against the Hollow.',
+  text(ctx, 'Eighteen mazes. Six worlds. One small light against the Hollow.',
     VIEW.width / 2, 248, 18, '#f4ecd8', 'center', 600);
   const features = [
     'Chart a map that fills as you explore — the EXIT is marked, the route is not.',
     'Brass keys, barred doors, spikes, sentinels, gloam wisps and sigil boss gates.',
-    'Waystone portals, rune gates, 45 lore tablets and a ghost of your best clear.',
-    'Timed and counted: gems, lore, steps, hints, medal pace and 12 achievements.',
+    'Waystones, rune gates, 54 lore tablets, relic shrines and your best-clear ghost.',
+    'A lantern moth gathers gems; combo chains pay ×5; Wardens enrage at half health.',
+    'Timed and counted: gems, lore, relics, steps, medal pace and 16 achievements.',
   ];
   features.forEach((f, i) =>
     text(ctx, f, VIEW.width / 2, 292 + i * 27, 15.5, 'rgba(244,236,216,0.88)', 'center', 600));
@@ -1163,21 +1371,24 @@ function drawHelp(ctx) {
     ['Lantern pulse', 'SPACE — stuns sentinels; hurts the Warden once sigils are lit'],
     ['Trail hint', 'T — spends a hint to draw the route to your objective'],
     ['Goal', 'Brass key → barred door → EXIT portal, before the clock dies'],
-    ['Boss gates', 'Light all 3 sigils, then pulse the Hollow Warden down'],
+    ['Boss gates', 'Light all 3 sigils, then pulse the Warden down — it enrages at half health'],
     ['Waystones', 'Step on a cyan waystone to arrive at its twin across the maze'],
     ['Rune gates', 'They cycle open/shut on a countdown — wait, or dash through for +50'],
     ['Gloam wisps', 'Fast sparks from Emberdeep on — pulse scatters them, touch burns'],
+    ['Lantern moth', 'Your moth orbits the light and gathers gems it brushes'],
+    ['Relic shrines', 'Stand on a shrine and channel: +600, +20s, stamina restored'],
+    ['Combo chain', 'Scoring plays inside 4.5s stack a multiplier up to ×5'],
     ['Ghost racing', 'Your fastest clear replays as a pale lantern; beat it for +750'],
-    ['Lore + medals', '3 lore tablets per maze (45 total); medal pace bar races the pars'],
+    ['Lore + medals', '3 lore tablets per maze (54 total); medal pace bar races the pars'],
     ['Map + daily', 'L opens the delve map (medals per depth); D is today\'s daily seed'],
     ['Costs', 'Spikes, sentinels and the clock all take hearts or time'],
     ['Pause / restart', 'P pauses · R restarts the level · M mutes · H closes this'],
   ];
   rows.forEach((row, i) => {
-    text(ctx, row[0], 380, 192 + i * 31, 14.5, '#ffd98a', 'left', 800);
-    wrapTextLeft(ctx, row[1], 545, 192 + i * 31, 370, 13);
+    text(ctx, row[0], 380, 186 + i * 26, 14, '#ffd98a', 'left', 800);
+    wrapTextLeft(ctx, row[1], 545, 186 + i * 26, 370, 12.5);
   });
-  text(ctx, 'Press H or click anywhere to return', VIEW.width / 2, 575, 15, '#8cffc1', 'center', 700);
+  text(ctx, 'Press H or click anywhere to return', VIEW.width / 2, 598, 15, '#8cffc1', 'center', 700);
 }
 
 function wrapTextLeft(ctx, str, x, y, maxW, size) {
@@ -1241,7 +1452,22 @@ export function drawGame(ctx, state, time) {
   text(ctx, state.pulseCooldown <= 0 ? 'PULSE READY (SPACE)' : 'pulse charging…',
     bx + 270, by + 6, 12, state.pulseCooldown <= 0 ? '#ffe9a8' : 'rgba(255,255,255,0.55)', 'left', 800);
   text(ctx, `Trail hints: ${state.hints} (T)`, bx + 470, by + 6, 12.5, '#f4ecd8', 'left', 700);
-  text(ctx, state.difficulty.label, bx + 620, by + 6, 12.5, world.accent, 'left', 800);
+  text(ctx, state.difficulty.label, bx + 600, by + 6, 12.5, world.accent, 'left', 800);
+  // Combo meter: chain count, multiplier and the draining window.
+  const mult = comboMultiplier(state.combo);
+  const comboFrac = Math.max(0, Math.min(1,
+    state.comboTimer / COMBO_WINDOW_SECONDS));
+  text(ctx, state.combo > 0 ? `🔥 COMBO ×${mult} · chain ${state.combo}` : '🔥 combo ×1',
+    bx + 700, by + 6, 12.5, mult >= 3 ? '#ffd166' : 'rgba(244,236,216,0.75)',
+    'left', 900);
+  roundRect(ctx, bx + 700, by + 13, 172, 5, 2);
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  ctx.fill();
+  if (state.combo > 0) {
+    roundRect(ctx, bx + 700, by + 13, 172 * comboFrac, 5, 2);
+    ctx.fillStyle = mult >= 3 ? '#ffd166' : '#ff9e7d';
+    ctx.fill();
+  }
   text(ctx, 'H help · P pause · R restart', VIEW.width - 26, by + 6, 12,
     'rgba(255,255,255,0.6)', 'right', 600);
 
@@ -1300,8 +1526,8 @@ export function drawGame(ctx, state, time) {
       'ENTER — try this maze again · ESC — title', '#ff8f8f');
   }
   if (state.mode === 'victory') {
-    drawEndPanel(ctx, state, '🏮 DAWN, AT LAST',
-      'All fifteen mazes charted, Mossgate to Dawnspire. The lantern comes home.',
+    drawEndPanel(ctx, state, '🏮 PAST THE ECLIPSE',
+      'All eighteen mazes charted, Mossgate to Gloamspire. The lantern comes home.',
       [
         ['Final score', formatScore(state.score)],
         ['Difficulty', state.difficulty.label],

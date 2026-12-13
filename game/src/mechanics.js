@@ -61,9 +61,13 @@ export const LORE_LINES = [
   '“Race your own ghost kindly. It knows every wrong turn you took.”',
   '“A gold medal is just a clock that believed in you early.”',
   '“When the sky turns rose, even the Warden looks up.”',
+  '“Gloamspire is the dawn, eclipsed. Bring a brighter promise.”',
+  '“The moth that follows your lantern is counting your gems. Let it.”',
+  '“A relic shrine pays the patient: stand still, in the dark, and mean it.”',
+  '“Chains of small bright deeds outshine one great one. Keep the chain.”',
 ];
 
-// Achievements: twelve named feats, persisted across campaigns. Each
+// Achievements: sixteen named feats, persisted across campaigns. Each
 // pays score once and toasts in-game; the panel keeps the count, the
 // level-select map shows the medals they were earned beside.
 export const ACHIEVEMENTS = [
@@ -79,6 +83,10 @@ export const ACHIEVEMENTS = [
   { id: 'gem-hoard', label: 'Gem Hoard', desc: 'Gather 40 gems in one campaign' },
   { id: 'ghost-beater', label: 'Faster Than Memory', desc: 'Beat your own ghost to the EXIT' },
   { id: 'dawn', label: 'Dawn Reached', desc: 'Clear the final maze of Dawnspire' },
+  { id: 'combo-keeper', label: 'Chain of Bright Deeds', desc: 'Reach a x4 combo multiplier' },
+  { id: 'relic-hunter', label: 'Patient in the Dark', desc: 'Channel a relic shrine to its reward' },
+  { id: 'moth-friend', label: 'Mothlight', desc: 'Let your lantern moth gather 5 gems' },
+  { id: 'gloam-crown', label: 'Eclipse Crowned', desc: 'Clear the final maze of Gloamspire' },
 ];
 
 export function achievementById(id) {

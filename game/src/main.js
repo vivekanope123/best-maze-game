@@ -1,7 +1,10 @@
 // Lantern Deep — game state, movement, combat, pickups and campaign flow.
 // Rendering lives in render.js, input in input.js, levels in world.js.
 
-import { VIEW, DIFFICULTIES, TOTAL_LEVELS, SCORE } from './config.js';
+import {
+  VIEW, DIFFICULTIES, TOTAL_LEVELS, SCORE,
+  COMBO_WINDOW_SECONDS, comboMultiplier,
+} from './config.js';
 import { buildLevel, tileGrid, cellOf } from './world.js';
 import { bfsPath, cellIndex, makeRng } from './rng-maze.js';
 import {
@@ -81,6 +84,10 @@ const state = {
   toast: '', toastUntil: 0,
   ghost: null, ghostPos: null, ghostRecord: [], ghostSampleAt: 0,
   hurtThisLevel: false, selectIndex: 0, moveFxAt: 0,
+  // v4 systems: combo chain, lantern moth, relic shrines.
+  combo: 0, comboTimer: 0,
+  moth: { x: 1.5, y: 1.5, angle: 0 }, mothGems: 0, mothFxAt: 0,
+  channel: 0, channelShrine: null, relicsGot: 0,
 };
 
 let now = 0;
@@ -158,9 +165,28 @@ function floater(cellX, cellY, str, color = '#ffe9a8') {
   state.floaters.push({ x: p.x, y: p.y - 18, str, color, life: 1.1, maxLife: 1.1 });
 }
 
+// Combo chain: every scoring play inside the window stacks the chain
+// and is paid at the chain's multiplier (x1..x5). Level-clear and ghost
+// bonuses are paid flat — they are the prize, not part of the chain.
 function addScore(points, at, label) {
-  state.score += points;
-  if (at && label) floater(at.x, at.y, `+${points} ${label}`);
+  const chained = label && label !== 'CLEAR' && label !== 'GHOST BEATEN' &&
+    state.mode === 'playing';
+  let paid = points;
+  if (chained) {
+    state.combo += 1;
+    state.comboTimer = COMBO_WINDOW_SECONDS;
+    const mult = comboMultiplier(state.combo);
+    paid = points * mult;
+    if (mult >= 4) unlockAchievement('combo-keeper');
+    if (at) {
+      floater(at.x, at.y,
+        `+${paid} ${label}${mult > 1 ? ` ×${mult}` : ''}`,
+        mult >= 3 ? '#ffd166' : '#ffe9a8');
+    }
+  } else if (at && label) {
+    floater(at.x, at.y, `+${points} ${label}`);
+  }
+  state.score += paid;
 }
 
 function markExplored() {
@@ -236,6 +262,15 @@ function startLevel(index, keepScore = true) {
   state.lanternBoost = 0;
   state.lastTickSecond = -1;
   state.hurtThisLevel = false;
+  state.combo = 0;
+  state.comboTimer = 0;
+  state.channel = 0;
+  state.channelShrine = null;
+  state.relicsGot = 0;
+  // The moth starts at your shoulder, wherever the maze begins.
+  state.moth = {
+    x: state.level.start.x + 1.1, y: state.level.start.y + 0.1, angle: 0,
+  };
   state.seedLabel = seedLabel;
   loadGhost(index);
   refreshDerived();
@@ -306,7 +341,8 @@ function clearLevel() {
   if (charted >= 0.9) unlockAchievement('cartographer');
   if (state.campaignLore >= 10) unlockAchievement('lorekeeper');
   if (state.campaignGems >= 40) unlockAchievement('gem-hoard');
-  if (state.levelIndex >= TOTAL_LEVELS - 1) unlockAchievement('dawn');
+  if (state.levelIndex === 14) unlockAchievement('dawn');
+  if (state.levelIndex >= TOTAL_LEVELS - 1) unlockAchievement('gloam-crown');
   burst(state.level.exit.x + 0.5, state.level.exit.y + 0.5, '#8cffc1', 42, 150);
   sfx.clear();
   if (state.levelIndex >= TOTAL_LEVELS - 1) {
@@ -324,6 +360,10 @@ function hurt(source) {
   if (state.player.invuln > 0 || state.mode !== 'playing') return;
   state.hearts -= 1;
   state.hurtThisLevel = true;
+  state.channel = 0; // a hit breaks any relic channel
+  state.channelShrine = null;
+  state.combo = 0; // …and the combo chain with it
+  state.comboTimer = 0;
   state.player.invuln = 1.8;
   state.shake = 0.7;
   burst(state.player.x, state.player.y, '#ff5d73', 18, 110);
@@ -499,6 +539,26 @@ function pulse() {
       burst(boss.x, boss.y, '#ffd166', 30, 160);
       addScore(SCORE.bossHit, boss, 'WARDEN HIT');
       sfx.bossHit();
+      // Phase II: below half health the Warden enrages — a third
+      // faster, rune ring burning red, and a pair of gloam wisps
+      // called to its side. The last pulses are the dangerous ones.
+      if (!boss.phase2 && boss.hp > 0 && boss.hp * 2 <= boss.maxHp) {
+        boss.phase2 = true;
+        boss.speed *= 1.35;
+        state.shake = 0.9;
+        burst(boss.x, boss.y, '#ff6b6b', 48, 190);
+        for (let i = 0; i < 2; i++) {
+          state.level.wisps.push({
+            x: boss.x + (i ? 1.4 : -1.4), y: boss.y + 0.8,
+            home: { x: Math.floor(boss.x), y: Math.floor(boss.y) },
+            kind: 'wisp', path: [], step: 0, stun: 0, repath: i * 0.3,
+            hue: 7 + i, gone: 0, trail: [],
+            speed: 2.3 * state.difficulty.enemyScale,
+          });
+        }
+        say('The Warden ENRAGES — faster, and it calls wisps to its side!', 3.6);
+        sfx.bossHit();
+      }
       if (boss.hp <= 0) {
         boss.down = true;
         addScore(SCORE.bossDown, boss, 'WARDEN DOWN');
@@ -662,12 +722,88 @@ function checkPickups() {
   refreshDerived();
 }
 
+// The lantern moth: a companion that orbits your light, sheds sparkle,
+// and gathers any gem it brushes — a second pair of hands that turns
+// near-miss detours into score. It never fights and cannot be hurt.
+function updateMoth(dt) {
+  const moth = state.moth;
+  moth.angle += dt * 2.1;
+  const tx = state.player.x + Math.cos(moth.angle) * 1.15;
+  const ty = state.player.y + Math.sin(moth.angle) * 0.9 - 0.35;
+  const k = Math.min(1, dt * 3.2);
+  moth.x += (tx - moth.x) * k;
+  moth.y += (ty - moth.y) * k;
+  if (now - state.mothFxAt > 0.09) {
+    state.mothFxAt = now;
+    const geo = boardGeometry(state.level);
+    const p = cellToPx(geo, moth.x, moth.y);
+    state.particles.push({
+      x: p.x, y: p.y, vx: (Math.random() - 0.5) * 16, vy: 12 + Math.random() * 14,
+      r: 1.8, color: 'rgba(255,233,168,0.9)', life: 0.55, maxLife: 0.55,
+    });
+  }
+  for (const gem of state.level.gems) {
+    if (gem.taken) continue;
+    if (Math.hypot(gem.x + 0.5 - moth.x, gem.y + 0.5 - moth.y) < 0.52) {
+      gem.taken = true;
+      state.gemsGot += 1;
+      state.mothGems += 1;
+      addScore(SCORE.mothGem, gem, 'MOTH GEM');
+      burst(gem.x + 0.5, gem.y + 0.5, state.level.world.gem, 12, 80);
+      sfx.gem();
+      if (state.mothGems >= 5) unlockAchievement('moth-friend');
+    }
+  }
+}
+
+// Relic shrines pay the patient: stand on the shrine and channel for
+// 2.5 seconds — standing still while the maze hunts — for score,
+// twenty seconds of clock and a full stamina bar. Step off and the
+// channel bleeds away; get hit and it breaks.
+const CHANNEL_SECONDS = 2.5;
+function updateShrines(dt) {
+  const level = state.level;
+  const shrine = level.shrines.find((s) => !s.taken &&
+    Math.hypot(s.x + 0.5 - state.player.x, s.y + 0.5 - state.player.y) < 0.62);
+  if (shrine) {
+    if (state.channelShrine !== shrine) {
+      state.channelShrine = shrine;
+      state.channel = Math.min(state.channel, 0.01);
+      say('Channeling the relic shrine — hold still…', 2.2);
+    }
+    state.channel += dt / CHANNEL_SECONDS;
+    if (Math.random() < dt * 22) {
+      burst(shrine.x + 0.5, shrine.y + 0.5, '#ffd166', 2, 55);
+    }
+    if (state.channel >= 1) {
+      shrine.taken = true;
+      state.channel = 0;
+      state.channelShrine = null;
+      state.relicsGot += 1;
+      state.timeLeft += 20;
+      state.stamina = 1;
+      addScore(SCORE.relic, shrine, 'RELIC');
+      burst(shrine.x + 0.5, shrine.y + 0.5, '#ffd166', 44, 170);
+      say('Relic claimed! +20 seconds, stamina restored.', 3.2);
+      sfx.sigil();
+      unlockAchievement('relic-hunter');
+    }
+  } else {
+    state.channel = Math.max(0, state.channel - dt * 0.7);
+    if (state.channel === 0) state.channelShrine = null;
+  }
+}
+
 function updateEnemy(enemy, dt, isBoss) {
+  const level = state.level;
+  // Never let a hunter drift off the board (Phase II wisps spawn beside
+  // the Warden, who may lair at the edge): pathfinding assumes in-grid.
+  enemy.x = Math.max(0.5, Math.min(level.cols - 0.5, enemy.x));
+  enemy.y = Math.max(0.5, Math.min(level.rows - 0.5, enemy.y));
   if (enemy.stun > 0) {
     enemy.stun -= dt;
     return;
   }
-  const level = state.level;
   const distToPlayer = Math.hypot(enemy.x - state.player.x, enemy.y - state.player.y);
   enemy.repath -= dt;
   if (enemy.repath <= 0) {
@@ -755,6 +891,14 @@ function update(dt) {
   markExplored();
   checkPickups();
   if (state.mode !== 'playing') return;
+
+  // Combo window: let it lapse and the chain falls back to x1.
+  if (state.comboTimer > 0) {
+    state.comboTimer -= dt;
+    if (state.comboTimer <= 0) state.combo = 0;
+  }
+  updateMoth(dt);
+  updateShrines(dt);
 
   // Ghost: sample our own run four times a second, replay the best.
   if (state.elapsed - state.ghostSampleAt >= 0.25) {
@@ -976,9 +1120,10 @@ function chartAround(level, cx, cy, r) {
 }
 
 function chartSystems(level) {
-  // Chart the v2 systems so a still frame shows them working: both
-  // waystone portals, every lore tablet and every rune gate.
-  for (const p of [...level.portals, ...level.lore, ...level.gates]) {
+  // Chart the v2/v4 systems so a still frame shows them working: both
+  // waystone portals, every lore tablet, rune gate and relic shrine.
+  for (const p of [...level.portals, ...level.lore, ...level.gates,
+    ...level.shrines]) {
     chartAround(level, p.x, p.y, 1);
   }
 }
@@ -988,6 +1133,9 @@ function chartSystems(level) {
 // in the air, and an achievement toast crowns the board.
 function stageJuice(level, toastText) {
   const px = state.player.x, py = state.player.y;
+  // Staged frames hold still for the camera: no spike/enemy hit may
+  // reset the combo or flash the player mid-shot.
+  state.player.invuln = 99;
   const clampX = (v) => Math.max(0.6, Math.min(level.cols - 0.6, v));
   const clampY = (v) => Math.max(0.6, Math.min(level.rows - 0.6, v));
   level.wisps.slice(0, 3).forEach((w, i) => {
@@ -1009,12 +1157,28 @@ function stageJuice(level, toastText) {
   state.ghostPos = { x: px - 1.7, y: py + 1.15, done: false };
   state.pulseFx = 0.72;
   state.achievements = new Set(['first-key', 'waystone', 'gate-dash',
-    'wisp-scatter', 'warden-down', 'gold', 'lorekeeper']);
+    'wisp-scatter', 'warden-down', 'gold', 'lorekeeper', 'combo-keeper',
+    'relic-hunter', 'moth-friend']);
   state.toast = toastText;
   state.toastUntil = 1e9;
+  // v4 systems mid-flight: combo chain at x4 with a full window, and
+  // the lantern moth at the player's shoulder trailing sparkle.
+  state.combo = 11;
+  state.comboTimer = 4.5;
+  state.moth = { x: px + 1.15, y: py - 0.75, angle: 0.6 };
+  state.mothGems = 4;
+  const geo = boardGeometry(level);
+  for (let k = 0; k < 12; k++) {
+    const p = cellToPx(geo, state.moth.x - k * 0.09, state.moth.y + k * 0.05);
+    state.particles.push({
+      x: p.x, y: p.y, vx: -8, vy: 16, r: 2,
+      color: 'rgba(255,233,168,0.95)', life: 0.55, maxLife: 0.55,
+    });
+  }
   burst(px, py - 1, '#ffd166', 18, 110);
-  floater(px + 1, py - 1.4, '+90 WISP SCATTERED', '#a8f0ff');
-  floater(px - 1.6, py - 2.0, '+300 SIGIL', '#8cffc1');
+  floater(px + 1, py - 1.4, '+360 WISP SCATTERED ×4', '#ffd166');
+  floater(px - 1.6, py - 2.0, '+1200 SIGIL ×4', '#8cffc1');
+  floater(px + 1.7, py + 0.6, '+400 MOTH GEM ×4', '#ffe9a8');
 }
 
 // Pick the solution cell nearest the board centre in a progress band,
@@ -1066,38 +1230,42 @@ function stageShot(kind) {
     say('Mossgate — chart the map, find the brass key, mind the rune gate.', 30);
     return;
   }
-  if (kind === 'voidspire') {
-    // Final world, endgame: sigils lit, Warden down, EXIT beacon open,
-    // lore nearly complete — the campaign's last push, still in play.
+  if (kind === 'gloamspire' || kind === 'voidspire') {
+    // Sixth world, first depth: eclipse-dark Gloamspire, the player
+    // mid-channel on a relic shrine while the combo chain burns —
+    // standing still in the dark, on purpose, for +600 and +20s.
     state.hearts = 3;
-    startLevel(11, false);
-    state.score = 19840;
-    state.scoreAtLevelStart = 19840;
+    startLevel(15, false);
+    state.score = 27460;
+    state.scoreAtLevelStart = 27460;
     state.mode = 'playing';
     const level = state.level;
     level.cells.forEach((c) => level.explored.add(cellIndex(level.cols, c.x, c.y)));
     level.key.taken = true;
     state.hasKey = true;
     if (level.door) level.door.open = true;
-    level.sigils.forEach((s) => { s.taken = true; });
-    state.sigilsGot = level.sigils.length;
-    if (level.boss) level.boss.down = true;
-    state.gemsGot = 11;
-    level.gems.slice(0, 11).forEach((g) => { g.taken = true; });
+    state.gemsGot = 12;
+    level.gems.slice(0, 12).forEach((g) => { g.taken = true; });
     state.loreGot = 2;
     level.lore.slice(0, 2).forEach((t) => { t.taken = true; });
-    const at = level.solution[Math.floor(level.solution.length * 0.8)];
-    state.player.x = at.x + 0.5;
-    state.player.y = at.y + 0.5;
-    state.steps = 296;
-    state.timeLeft = 131;
-    state.hints = 1;
+    const shrine = level.shrines[0];
+    if (shrine) {
+      state.player.x = shrine.x + 0.5;
+      state.player.y = shrine.y + 0.5;
+      state.channel = 0.68;
+      state.channelShrine = shrine;
+    }
+    state.steps = 388;
+    state.timeLeft = 214;
+    state.hints = 2;
     refreshDerived();
     const target = computeObjective();
     state.hintPath = pathTo(target, false);
     state.hintUntil = 1e9;
-    stageJuice(level, '★ ACHIEVEMENT — Warden Slayer: pulse a Hollow Warden down (+500)');
-    say('Warden down — the EXIT beacon burns green. Run!', 30);
+    stageJuice(level, '★ ACHIEVEMENT — Patient in the Dark: channel a relic shrine (+500)');
+    // stageJuice parks the moth by the player; keep the channel ring.
+    if (shrine) { state.channel = 0.68; state.channelShrine = shrine; }
+    say('Gloamspire — channeling the relic shrine. Hold still…', 30);
     return;
   }
   if (kind === 'boss') {
@@ -1107,12 +1275,28 @@ function stageShot(kind) {
     state.scoreAtLevelStart = 9640;
     state.mode = 'playing';
     const level = state.level;
-    const at = centreStageCell(level, 0.45, 0.85);
+    // Mid-board staging: keep the fight clear of the toast and edges.
+    let at = centreStageCell(level, 0.45, 0.85);
+    let bestD = 1e9;
+    const sol = level.solution;
+    for (let i = Math.floor(sol.length * 0.2); i < Math.floor(sol.length * 0.95); i++) {
+      const c = sol[i];
+      // Prefer mid-board; heavily penalise the toast strip and edges.
+      let d = Math.hypot(c.x - level.cols / 2, c.y - level.rows / 2);
+      if (c.y < 3) d += 30;
+      if (c.y > level.rows - 4) d += 12;
+      if (c.x > level.cols - 7) d += 12;
+      if (c.x < 3) d += 8;
+      if (d < bestD) { bestD = d; at = c; }
+    }
     state.player.x = at.x + 0.5;
     state.player.y = at.y + 0.5;
     if (level.boss) {
       level.boss.x = Math.min(level.cols - 0.6, at.x + 3.6);
-      level.boss.y = Math.max(0.6, at.y - 1.4);
+      level.boss.y = Math.max(1.6, at.y - 1.4);
+      // Phase II enrage on show: below half health, red rune ring.
+      level.boss.hp = 2;
+      level.boss.phase2 = true;
     }
     level.solution.forEach((c) => {
       for (let y = c.y - 3; y <= c.y + 3; y++) {
@@ -1126,8 +1310,8 @@ function stageShot(kind) {
     level.key.taken = true;
     state.hasKey = true;
     if (level.door) level.door.open = true;
-    level.sigils.forEach((s, i) => { if (i < 2) s.taken = true; });
-    state.sigilsGot = 2;
+    level.sigils.forEach((s) => { s.taken = true; });
+    state.sigilsGot = level.sigils.length;
     chartSystems(level);
     state.loreGot = 2;
     level.lore.slice(0, 2).forEach((t) => { t.taken = true; });
@@ -1135,13 +1319,13 @@ function stageShot(kind) {
     state.steps = 212;
     state.timeLeft = 154;
     refreshDerived();
-    stageJuice(level, '★ ACHIEVEMENT — Spark Scatterer: pulse a gloam wisp apart (+500)');
-    say('Two sigils lit — one remains, and the Warden is shielded.', 30);
+    stageJuice(level, '★ ACHIEVEMENT — Chain of Bright Deeds: reach a x4 combo (+500)');
+    say('The Warden ENRAGES at half health — faster, wisps called!', 30);
     return;
   }
   if (kind === 'win') {
     state.hearts = 3;
-    startLevel(14, false);
+    startLevel(17, false);
     state.score = 31480;
     state.campaignSteps = 2864;
     state.campaignGems = 74;
@@ -1162,12 +1346,13 @@ function stageShot(kind) {
     state.mode = 'victory';
     return;
   }
-  // cover / play: the Dawnspire boss gate at full tilt — sigils lit,
-  // Warden exposed, wisps closing, ghost racing, trail drawn. The
-  // densest honest frame the game can show.
+  // cover / play: the Gloamspire boss gate at full tilt — sigils lit,
+  // the Eclipse Warden enraged in Phase II, wisps closing, ghost
+  // racing, moth gathering, combo at x4, trail drawn. The densest
+  // honest frame the game can show.
   state.hearts = 3;
-  startLevel(kind === 'play' ? 0 : 14, false);
-  state.score = kind === 'play' ? 0 : 24840;
+  startLevel(kind === 'play' ? 0 : 17, false);
+  state.score = kind === 'play' ? 0 : 38920;
   state.scoreAtLevelStart = state.score;
   state.mode = 'playing';
   if (kind === 'play') return;
@@ -1203,7 +1388,8 @@ function stageShot(kind) {
   level.sigils.forEach((sg) => { sg.taken = true; });
   state.sigilsGot = level.sigils.length;
   if (level.boss) {
-    level.boss.hp = 2;
+    level.boss.hp = 3;
+    level.boss.phase2 = true; // enraged: red ring, wisps called
     // Bring the Warden into frame beside the player for the cover.
     level.boss.x = state.player.x + 3.1;
     level.boss.y = state.player.y - 1.6;
@@ -1221,8 +1407,8 @@ function stageShot(kind) {
   const target = computeObjective();
   state.hintPath = pathTo(target, false);
   state.hintUntil = 1e9;
-  stageJuice(level, '★ ACHIEVEMENT — Golden Descent: clear at gold pace (+500)');
-  say('Dawnspire boss gate — sigils lit, Warden exposed. Pulse it down!', 30);
+  stageJuice(level, '★ ACHIEVEMENT — Mothlight: your moth gathered 5 gems (+500)');
+  say('Gloamspire boss gate — the Eclipse Warden enrages. Pulse it down!', 30);
 }
 
 startLevel(0, false);
