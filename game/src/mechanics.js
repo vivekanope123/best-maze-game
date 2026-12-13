@@ -41,8 +41,8 @@ export function portalPartner(level, portal) {
 }
 
 // Lore tablets: one short line of the Deep's history per tablet, three
-// per maze, thirty-six across the campaign. Reading them all is the
-// completionist run; each also pays score and a little lantern oil time.
+// per maze, forty-five across the fifteen-maze campaign. Reading them
+// all is the completionist run; each also pays score.
 export const LORE_LINES = [
   '“We charted Mossgate first. The roots moved our chalk by morning.”',
   '“A lantern is a promise: this much dark, and no more.”',
@@ -56,7 +56,34 @@ export const LORE_LINES = [
   '“Three sigils lit, and even the Warden casts a shadow.”',
   '“The Hollow is not empty. It is full of unlit lanterns.”',
   '“Voidspire: the last stair, and the dark leaning close to listen.”',
+  '“The wisps were sparks from the first lantern. They want their fire back.”',
+  '“Dawnspire is not the top. It is where down stops meaning anything.”',
+  '“Race your own ghost kindly. It knows every wrong turn you took.”',
+  '“A gold medal is just a clock that believed in you early.”',
+  '“When the sky turns rose, even the Warden looks up.”',
 ];
+
+// Achievements: twelve named feats, persisted across campaigns. Each
+// pays score once and toasts in-game; the panel keeps the count, the
+// level-select map shows the medals they were earned beside.
+export const ACHIEVEMENTS = [
+  { id: 'first-key', label: 'Brass Beginning', desc: 'Find your first brass key' },
+  { id: 'waystone', label: 'Fold Walker', desc: 'Ride a waystone portal' },
+  { id: 'gate-dash', label: 'Nerve of Runes', desc: 'Dash through a closing rune gate' },
+  { id: 'wisp-scatter', label: 'Spark Scatterer', desc: 'Pulse a gloam wisp apart' },
+  { id: 'warden-down', label: 'Warden Slayer', desc: 'Pulse a Hollow Warden down' },
+  { id: 'gold', label: 'Golden Descent', desc: 'Clear a maze at gold-medal pace' },
+  { id: 'untouched', label: 'Unsnuffed', desc: 'Clear a maze without taking a hit' },
+  { id: 'cartographer', label: 'True Cartographer', desc: 'Clear with 90% of the map charted' },
+  { id: 'lorekeeper', label: 'Lorekeeper', desc: 'Read 10 lore tablets in one campaign' },
+  { id: 'gem-hoard', label: 'Gem Hoard', desc: 'Gather 40 gems in one campaign' },
+  { id: 'ghost-beater', label: 'Faster Than Memory', desc: 'Beat your own ghost to the EXIT' },
+  { id: 'dawn', label: 'Dawn Reached', desc: 'Clear the final maze of Dawnspire' },
+];
+
+export function achievementById(id) {
+  return ACHIEVEMENTS.find((a) => a.id === id) || null;
+}
 
 export function loreLineFor(levelIndex, tabletIndex) {
   return LORE_LINES[(levelIndex * 3 + tabletIndex) % LORE_LINES.length];

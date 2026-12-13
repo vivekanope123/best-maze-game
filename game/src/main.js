@@ -4,11 +4,13 @@
 import { VIEW, DIFFICULTIES, TOTAL_LEVELS, SCORE } from './config.js';
 import { buildLevel, tileGrid, cellOf } from './world.js';
 import { bfsPath, cellIndex, makeRng } from './rng-maze.js';
-import { drawGame, boardGeometry, cellToPx, titleButtons } from './render.js';
+import {
+  drawGame, boardGeometry, cellToPx, titleButtons, selectCells, titleActions,
+} from './render.js';
 import { createInput } from './input.js';
 import { sfx, setMuted, isMuted } from './audio.js';
 import {
-  gateIsOpen, portalPartner, loreLineFor, medalFor,
+  gateIsOpen, portalPartner, loreLineFor, medalFor, achievementById,
   PORTAL_COOLDOWN_SECONDS, PORTAL_TRIGGER_RADIUS,
 } from './mechanics.js';
 
@@ -19,7 +21,19 @@ canvas.height = VIEW.height;
 const statusEl = document.getElementById('status');
 
 const params = new URLSearchParams(location.search);
-const campaignSeed = Number(params.get('seed')) || 20261212;
+// The campaign seed decides every maze. ?seed=N pins it, ?daily=1 (or
+// pressing D on the title) uses today's date, so everyone who delves
+// today races the same fifteen mazes — and the same ghost rules.
+function dailySeed() {
+  const d = new Date();
+  return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+}
+let campaignSeed = Number(params.get('seed')) || 20261212;
+let seedLabel = `seed ${campaignSeed}`;
+if (params.get('daily')) {
+  campaignSeed = dailySeed();
+  seedLabel = `daily delve ${campaignSeed}`;
+}
 
 function loadBest() {
   try { return Number(localStorage.getItem('lantern-deep-best')) || 0; }
@@ -27,6 +41,15 @@ function loadBest() {
 }
 function saveBest(value) {
   try { localStorage.setItem('lantern-deep-best', String(value)); } catch { /* private mode */ }
+}
+function loadJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch { return fallback; }
+}
+function saveJson(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode */ }
 }
 
 const state = {
@@ -51,6 +74,13 @@ const state = {
   lanternRadius: 3.9, lanternBoost: 0,
   introUntil: 0, overReason: '', lastTickSecond: -1,
   lockedMessageAt: 0, stepSoundAt: 0,
+  // v3 systems: ghost racing, achievements, medals, level select.
+  seedLabel,
+  achievements: new Set(loadJson('lantern-deep-achievements', [])),
+  medals: loadJson('lantern-deep-medals', {}),
+  toast: '', toastUntil: 0,
+  ghost: null, ghostPos: null, ghostRecord: [], ghostSampleAt: 0,
+  hurtThisLevel: false, selectIndex: 0, moveFxAt: 0,
 };
 
 let now = 0;
@@ -59,6 +89,54 @@ function say(message, seconds = 2.6) {
   state.message = message;
   state.messageUntil = now + seconds;
   if (statusEl) statusEl.textContent = message;
+}
+
+// Achievements pay once, toast loudly, and persist across campaigns.
+function unlockAchievement(id) {
+  if (state.achievements.has(id)) return;
+  const def = achievementById(id);
+  if (!def) return;
+  state.achievements.add(id);
+  saveJson('lantern-deep-achievements', [...state.achievements]);
+  state.score += SCORE.achievement;
+  state.toast = `★ ACHIEVEMENT — ${def.label}: ${def.desc} (+${SCORE.achievement})`;
+  state.toastUntil = now + 3.6;
+  burst(state.player.x, state.player.y, '#ffd166', 30, 140);
+  sfx.sigil();
+}
+
+// Ghost racing: your fastest clear of this exact maze (same seed,
+// difficulty and depth) is recorded as a path and replayed as a pale
+// lantern racing beside you. Beat it and it becomes you.
+function ghostKey(index) {
+  return `lantern-deep-ghost-${campaignSeed}-${state.difficulty.id}-${index}`;
+}
+function loadGhost(index) {
+  const g = loadJson(ghostKey(index), null);
+  state.ghost = g && Array.isArray(g.points) && g.points.length > 2 ? g : null;
+  state.ghostPos = null;
+  state.ghostRecord = [];
+  state.ghostSampleAt = 0;
+}
+function ghostPositionAt(elapsed) {
+  const g = state.ghost;
+  if (!g) return null;
+  const pts = g.points;
+  if (elapsed >= g.time) {
+    const last = pts[pts.length - 1];
+    return { x: last[1], y: last[2], done: true };
+  }
+  // points are [t, x, y] sampled four times a second
+  let lo = 0, hi = pts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (pts[mid][0] < elapsed) lo = mid + 1; else hi = mid;
+  }
+  const b = pts[lo];
+  const a = pts[Math.max(0, lo - 1)];
+  const span = Math.max(0.001, b[0] - a[0]);
+  const f = Math.max(0, Math.min(1, (elapsed - a[0]) / span));
+  return { x: a[1] + (b[1] - a[1]) * f, y: a[2] + (b[2] - a[2]) * f, done: false };
 }
 
 function burst(cellX, cellY, color, count = 16, power = 90) {
@@ -157,16 +235,22 @@ function startLevel(index, keepScore = true) {
   state.floaters = [];
   state.lanternBoost = 0;
   state.lastTickSecond = -1;
+  state.hurtThisLevel = false;
+  state.seedLabel = seedLabel;
+  loadGhost(index);
   refreshDerived();
   markExplored();
 }
 
-function beginCampaign() {
+function beginCampaign(fromLevel = 0) {
   state.hearts = state.difficulty.hearts;
-  startLevel(0, false);
+  startLevel(fromLevel, false);
   state.mode = 'intro';
   state.introUntil = now + 1.7;
   sfx.click();
+  if (state.ghost) {
+    say(`Your ghost cleared this maze in ${Math.round(state.ghost.time)}s. Race it.`, 3.2);
+  }
 }
 
 function restartLevel() {
@@ -196,6 +280,33 @@ function clearLevel() {
   state.campaignLore += state.loreGot;
   state.campaignGems += state.gemsGot;
   state.campaignSteps += state.steps;
+  // Medal book for the level-select map: keep the best per depth.
+  const rank = { CLEAR: 0, BRONZE: 1, SILVER: 2, GOLD: 3 };
+  const prev = state.medals[state.levelIndex];
+  if (!prev || rank[state.lastMedal] > rank[prev]) {
+    state.medals[state.levelIndex] = state.lastMedal;
+    saveJson('lantern-deep-medals', state.medals);
+  }
+  // Ghost book: a faster clear replaces the ghost; beating the old
+  // one is its own feat.
+  if (state.ghost && state.elapsed < state.ghost.time) {
+    addScore(SCORE.ghostBeat, state.level.exit, 'GHOST BEATEN');
+    unlockAchievement('ghost-beater');
+  }
+  if (!state.ghost || state.elapsed < state.ghost.time) {
+    saveJson(ghostKey(state.levelIndex), {
+      time: Math.round(state.elapsed * 10) / 10,
+      points: state.ghostRecord,
+    });
+  }
+  if (state.lastMedal === 'GOLD') unlockAchievement('gold');
+  if (!state.hurtThisLevel) unlockAchievement('untouched');
+  const charted = state.level.explored.size /
+    (state.level.cols * state.level.rows);
+  if (charted >= 0.9) unlockAchievement('cartographer');
+  if (state.campaignLore >= 10) unlockAchievement('lorekeeper');
+  if (state.campaignGems >= 40) unlockAchievement('gem-hoard');
+  if (state.levelIndex >= TOTAL_LEVELS - 1) unlockAchievement('dawn');
   burst(state.level.exit.x + 0.5, state.level.exit.y + 0.5, '#8cffc1', 42, 150);
   sfx.clear();
   if (state.levelIndex >= TOTAL_LEVELS - 1) {
@@ -212,6 +323,7 @@ function clearLevel() {
 function hurt(source) {
   if (state.player.invuln > 0 || state.mode !== 'playing') return;
   state.hearts -= 1;
+  state.hurtThisLevel = true;
   state.player.invuln = 1.8;
   state.shake = 0.7;
   burst(state.player.x, state.player.y, '#ff5d73', 18, 110);
@@ -221,7 +333,9 @@ function hurt(source) {
       ? 'The spikes keep what the dark began.'
       : 'A sentinel snuffs the lantern.');
   } else {
-    say(source === 'spikes' ? 'Spikes! Watch the floor cycle.' : 'A sentinel strikes! Pulse (SPACE) to stun it.');
+    say(source === 'spikes' ? 'Spikes! Watch the floor cycle.'
+      : source === 'wisp' ? 'A gloam wisp burns you — pulse (SPACE) scatters them!'
+      : 'A sentinel strikes! Pulse (SPACE) to stun it.');
   }
 }
 
@@ -269,6 +383,20 @@ function movePlayer(dx, dy, dt) {
   if (!collides(p.x, ny)) { moved += Math.abs(ny - p.y); p.y = ny; }
   if (dx) p.faceX = dx > 0 ? 1 : -1;
   state.steps += moved;
+  p.moving = moved > 0 ? Math.min(1, (p.moving || 0) + dt * 6)
+    : Math.max(0, (p.moving || 0) - dt * 8);
+  // Juice: a dash leaves a lantern-flame trail, plain steps kick dust.
+  if (moved > 0 && now - state.moveFxAt > (dashing ? 0.03 : 0.16)) {
+    state.moveFxAt = now;
+    const geo = boardGeometry(state.level);
+    const px = cellToPx(geo, p.x, p.y);
+    state.particles.push({
+      x: px.x - dx * 10, y: px.y + 12 - dy * 6,
+      vx: -dx * (dashing ? 60 : 12), vy: dashing ? -26 : -8,
+      r: dashing ? 5 : 3, color: dashing ? '#ffd166' : 'rgba(220,200,160,0.8)',
+      life: dashing ? 0.42 : 0.5, maxLife: 0.5,
+    });
+  }
   if (moved > 0 && now - state.stepSoundAt > 0.24) {
     state.stepSoundAt = now;
     sfx.step();
@@ -344,6 +472,19 @@ function pulse() {
       addScore(SCORE.stun, enemy, 'STUN');
     }
   }
+  // Wisps are fragile: the pulse scatters one outright. It re-forms
+  // at its home cell a few seconds later, so the scatter buys a route.
+  for (const wisp of state.level.wisps) {
+    if (wisp.gone > 0) continue;
+    if (Math.hypot(wisp.x - state.player.x, wisp.y - state.player.y) < 3.0) {
+      wisp.gone = 6;
+      wisp.path = [];
+      stunned += 1;
+      addScore(SCORE.wispStun, wisp, 'WISP SCATTERED');
+      burst(wisp.x, wisp.y, '#a8f0ff', 26, 150);
+      unlockAchievement('wisp-scatter');
+    }
+  }
   if (stunned) sfx.stun();
   const boss = state.level.boss;
   if (boss && !boss.down &&
@@ -361,6 +502,7 @@ function pulse() {
       if (boss.hp <= 0) {
         boss.down = true;
         addScore(SCORE.bossDown, boss, 'WARDEN DOWN');
+        unlockAchievement('warden-down');
         burst(boss.x, boss.y, '#8cffc1', 60, 190);
         say('The Hollow Warden falls. The EXIT is open!', 3.4);
       } else {
@@ -412,6 +554,7 @@ function checkPickups() {
     burst(level.key.x + 0.5, level.key.y + 0.5, '#ffd166', 20, 100);
     say(level.door ? 'Brass key found! Now the barred door.' : 'Brass key found! The EXIT can open.');
     sfx.key();
+    unlockAchievement('first-key');
   }
   for (const sigil of level.sigils) {
     if (!sigil.taken && near(sigil)) {
@@ -482,6 +625,7 @@ function checkPickups() {
         markExplored();
         say('The waystone folds the maze — you arrive at its twin.');
         sfx.pulse();
+        unlockAchievement('waystone');
         break;
       }
     }
@@ -495,6 +639,7 @@ function checkPickups() {
     state.gateDashArmed = false;
     addScore(SCORE.gateDash, pcNow, 'GATE DASH');
     say('Through the rune gate before it shut! +50');
+    unlockAchievement('gate-dash');
   }
   for (const trap of level.traps) {
     const pc = cellOf(state.player);
@@ -529,7 +674,7 @@ function updateEnemy(enemy, dt, isBoss) {
     enemy.repath = 0.75 + Math.random() * 0.4;
     const chaseRange = isBoss
       ? (state.sigilsGot >= level.sigils.length ? 9 : 4.2)
-      : 6.5;
+      : enemy.kind === 'wisp' ? 9.5 : 6.5;
     let target;
     if (distToPlayer < chaseRange) target = cellOf(state.player);
     else if (isBoss) target = enemy.home;
@@ -611,11 +756,47 @@ function update(dt) {
   checkPickups();
   if (state.mode !== 'playing') return;
 
+  // Ghost: sample our own run four times a second, replay the best.
+  if (state.elapsed - state.ghostSampleAt >= 0.25) {
+    state.ghostSampleAt = state.elapsed;
+    state.ghostRecord.push([
+      Math.round(state.elapsed * 100) / 100,
+      Math.round(state.player.x * 100) / 100,
+      Math.round(state.player.y * 100) / 100,
+    ]);
+  }
+  state.ghostPos = ghostPositionAt(state.elapsed);
+
   for (const enemy of state.level.sentinels) {
     updateEnemy(enemy, dt, false);
     if (Math.hypot(enemy.x - state.player.x, enemy.y - state.player.y) < 0.46) {
       if (state.player.invuln <= 0) enemy.stun = Math.max(enemy.stun, 1.2);
       hurt('sentinel');
+    }
+  }
+  for (const wisp of state.level.wisps) {
+    if (wisp.gone > 0) {
+      wisp.gone -= dt;
+      if (wisp.gone <= 0) {
+        wisp.x = wisp.home.x + 0.5;
+        wisp.y = wisp.home.y + 0.5;
+        burst(wisp.x, wisp.y, '#a8f0ff', 14, 80);
+      }
+      continue;
+    }
+    // Flame trail: the wisp writes its speed across the corridor.
+    wisp.trail.push({ x: wisp.x, y: wisp.y, life: 0.45 });
+    if (wisp.trail.length > 26) wisp.trail.shift();
+    for (const t of wisp.trail) t.life -= dt;
+    wisp.trail = wisp.trail.filter((t) => t.life > 0);
+    updateEnemy(wisp, dt, false);
+    if (Math.hypot(wisp.x - state.player.x, wisp.y - state.player.y) < 0.42) {
+      // A touch burns — and burns the wisp out with it.
+      if (state.player.invuln <= 0) {
+        wisp.gone = 5;
+        burst(wisp.x, wisp.y, '#ffb26b', 22, 130);
+      }
+      hurt('wisp');
     }
   }
   const boss = state.level.boss;
@@ -648,6 +829,31 @@ function onKey(key) {
     else if (key === '3') setDifficulty('nightmare');
     else if (key === 'enter' || key === ' ') beginCampaign();
     else if (key === 'h') state.mode = 'help';
+    else if (key === 'l') state.mode = 'select';
+    else if (key === 'd') {
+      campaignSeed = dailySeed();
+      seedLabel = `daily delve ${campaignSeed}`;
+      beginCampaign();
+      say(`Daily delve ${campaignSeed} — same mazes for everyone today.`, 3.4);
+    }
+    return;
+  }
+  if (state.mode === 'select') {
+    const col = state.selectIndex % 3;
+    const row = Math.floor(state.selectIndex / 3);
+    if (key === 'arrowright' || key === 'd') {
+      state.selectIndex = row * 3 + Math.min(2, col + 1);
+    } else if (key === 'arrowleft' || key === 'a') {
+      state.selectIndex = row * 3 + Math.max(0, col - 1);
+    } else if (key === 'arrowdown' || key === 's') {
+      state.selectIndex = Math.min(TOTAL_LEVELS - 1, state.selectIndex + 3);
+    } else if (key === 'arrowup' || key === 'w') {
+      state.selectIndex = Math.max(0, state.selectIndex - 3);
+    } else if (key === 'enter' || key === ' ') {
+      beginCampaign(state.selectIndex);
+    } else if (key === 'escape' || key === 'l') {
+      state.mode = 'title';
+    }
     return;
   }
   if (key === 'h') {
@@ -685,10 +891,25 @@ function onKey(key) {
   if (key === ' ') pulse();
   else if (key === 't') useHint();
   else if (key === 'r') restartLevel();
+  else if (key === 'l') state.mode = 'select';
 }
 
 function onPointerDown(point) {
+  if (state.mode === 'select') {
+    const cell = selectCells().find((b) =>
+      point.x >= b.x && point.x <= b.x + b.w &&
+      point.y >= b.y && point.y <= b.y + b.h);
+    if (cell) {
+      if (state.selectIndex === cell.index) beginCampaign(cell.index);
+      else state.selectIndex = cell.index;
+    }
+    return;
+  }
   if (state.mode === 'title') {
+    const action = titleActions().find((b) =>
+      point.x >= b.x && point.x <= b.x + b.w &&
+      point.y >= b.y && point.y <= b.y + b.h);
+    if (action) { onKey(action.id); return; }
     const button = titleButtons().find((b) =>
       point.x >= b.x && point.x <= b.x + b.w &&
       point.y >= b.y && point.y <= b.y + b.h);
@@ -762,6 +983,55 @@ function chartSystems(level) {
   }
 }
 
+// Stage the v3 systems into a still frame: wisps and a sentinel close
+// in, the ghost races alongside, a pulse ring and score floaters hang
+// in the air, and an achievement toast crowns the board.
+function stageJuice(level, toastText) {
+  const px = state.player.x, py = state.player.y;
+  const clampX = (v) => Math.max(0.6, Math.min(level.cols - 0.6, v));
+  const clampY = (v) => Math.max(0.6, Math.min(level.rows - 0.6, v));
+  level.wisps.slice(0, 3).forEach((w, i) => {
+    w.gone = 0;
+    w.x = clampX(px + [-2.4, 2.8, 1.6][i]);
+    w.y = clampY(py + [-1.2, -2.0, 2.2][i]);
+    w.trail = Array.from({ length: 14 }, (_, k) => ({
+      x: w.x - (14 - k) * 0.09 * (i - 1 || 1),
+      y: w.y + Math.sin(k * 0.8 + i) * 0.14,
+      life: 0.45 * (k / 14),
+    }));
+  });
+  level.sentinels.slice(0, 2).forEach((e, i) => {
+    e.x = clampX(px + [3.4, -3.6][i]);
+    e.y = clampY(py + [1.4, 2.4][i]);
+    e.stun = i === 0 ? 2 : 0;
+  });
+  state.ghost = { time: 187, points: [[0, px - 2, py + 1], [187, level.exit.x, level.exit.y]] };
+  state.ghostPos = { x: px - 1.7, y: py + 1.15, done: false };
+  state.pulseFx = 0.72;
+  state.achievements = new Set(['first-key', 'waystone', 'gate-dash',
+    'wisp-scatter', 'warden-down', 'gold', 'lorekeeper']);
+  state.toast = toastText;
+  state.toastUntil = 1e9;
+  burst(px, py - 1, '#ffd166', 18, 110);
+  floater(px + 1, py - 1.4, '+90 WISP SCATTERED', '#a8f0ff');
+  floater(px - 1.6, py - 2.0, '+300 SIGIL', '#8cffc1');
+}
+
+// Pick the solution cell nearest the board centre in a progress band,
+// so staged frames put the action (and lantern light) mid-board.
+function centreStageCell(level, loFrac, hiFrac) {
+  const sol = level.solution;
+  let best = sol[Math.floor(sol.length * loFrac)];
+  let bestD = 1e9;
+  for (let i = Math.floor(sol.length * loFrac);
+       i < Math.floor(sol.length * hiFrac); i++) {
+    const c = sol[i];
+    const d = Math.hypot(c.x - level.cols / 2, c.y - level.rows / 2);
+    if (d < bestD) { bestD = d; best = c; }
+  }
+  return best;
+}
+
 function stageShot(kind) {
   if (kind === 'title') {
     startLevel(0, false);
@@ -791,6 +1061,8 @@ function stageShot(kind) {
     state.steps = 84;
     state.timeLeft = 118;
     refreshDerived();
+    stageJuice(level, '★ ACHIEVEMENT — Fold Walker: ride a waystone portal (+500)');
+    level.wisps = []; // Mossgate has no wisps yet; keep the frame honest
     say('Mossgate — chart the map, find the brass key, mind the rune gate.', 30);
     return;
   }
@@ -824,6 +1096,7 @@ function stageShot(kind) {
     const target = computeObjective();
     state.hintPath = pathTo(target, false);
     state.hintUntil = 1e9;
+    stageJuice(level, '★ ACHIEVEMENT — Warden Slayer: pulse a Hollow Warden down (+500)');
     say('Warden down — the EXIT beacon burns green. Run!', 30);
     return;
   }
@@ -834,9 +1107,13 @@ function stageShot(kind) {
     state.scoreAtLevelStart = 9640;
     state.mode = 'playing';
     const level = state.level;
-    const at = level.solution[Math.floor(level.solution.length * 0.72)];
+    const at = centreStageCell(level, 0.45, 0.85);
     state.player.x = at.x + 0.5;
     state.player.y = at.y + 0.5;
+    if (level.boss) {
+      level.boss.x = Math.min(level.cols - 0.6, at.x + 3.6);
+      level.boss.y = Math.max(0.6, at.y - 1.4);
+    }
     level.solution.forEach((c) => {
       for (let y = c.y - 3; y <= c.y + 3; y++) {
         for (let x = c.x - 3; x <= c.x + 3; x++) {
@@ -858,13 +1135,14 @@ function stageShot(kind) {
     state.steps = 212;
     state.timeLeft = 154;
     refreshDerived();
+    stageJuice(level, '★ ACHIEVEMENT — Spark Scatterer: pulse a gloam wisp apart (+500)');
     say('Two sigils lit — one remains, and the Warden is shielded.', 30);
     return;
   }
   if (kind === 'win') {
     state.hearts = 3;
-    startLevel(11, false);
-    state.score = 21480;
+    startLevel(14, false);
+    state.score = 31480;
     state.campaignSteps = 2864;
     state.campaignGems = 74;
     state.gemsGot = 11;
@@ -884,16 +1162,17 @@ function stageShot(kind) {
     state.mode = 'victory';
     return;
   }
-  // cover / play: mid-delve in Emberdeep, key in hand, door ahead,
-  // hint trail drawn, sentinels closing in.
+  // cover / play: the Dawnspire boss gate at full tilt — sigils lit,
+  // Warden exposed, wisps closing, ghost racing, trail drawn. The
+  // densest honest frame the game can show.
   state.hearts = 3;
-  startLevel(kind === 'play' ? 0 : 4, false);
-  state.score = kind === 'play' ? 0 : 3840;
+  startLevel(kind === 'play' ? 0 : 14, false);
+  state.score = kind === 'play' ? 0 : 24840;
   state.scoreAtLevelStart = state.score;
   state.mode = 'playing';
   if (kind === 'play') return;
   const level = state.level;
-  const at = level.solution[Math.floor(level.solution.length * 0.46)];
+  const at = centreStageCell(level, 0.35, 0.8);
   state.player.x = at.x + 0.5;
   state.player.y = at.y + 0.5;
   level.solution.slice(0, Math.floor(level.solution.length * 0.78)).forEach((c) => {
@@ -920,19 +1199,30 @@ function stageShot(kind) {
   });
   level.key.taken = true;
   state.hasKey = true;
+  if (level.door) level.door.open = true;
+  level.sigils.forEach((sg) => { sg.taken = true; });
+  state.sigilsGot = level.sigils.length;
+  if (level.boss) {
+    level.boss.hp = 2;
+    // Bring the Warden into frame beside the player for the cover.
+    level.boss.x = state.player.x + 3.1;
+    level.boss.y = state.player.y - 1.6;
+  }
   chartSystems(level);
-  state.loreGot = 1;
-  if (level.lore[0]) level.lore[0].taken = true;
-  state.gemsGot = 6;
-  level.gems.slice(0, 6).forEach((g) => { g.taken = true; });
-  state.steps = 147;
-  state.timeLeft = 107;
+  level.cells.forEach((c) => level.explored.add(cellIndex(level.cols, c.x, c.y)));
+  state.loreGot = 2;
+  level.lore.slice(0, 2).forEach((t) => { t.taken = true; });
+  state.gemsGot = 13;
+  level.gems.slice(0, 13).forEach((g) => { g.taken = true; });
+  state.steps = 341;
+  state.timeLeft = 168;
   state.hints = 2;
   refreshDerived();
   const target = computeObjective();
-  state.hintPath = pathTo(target, target.label === 'DOOR');
+  state.hintPath = pathTo(target, false);
   state.hintUntil = 1e9;
-  say('Key in hand — follow the trail to the barred door.', 30);
+  stageJuice(level, '★ ACHIEVEMENT — Golden Descent: clear at gold pace (+500)');
+  say('Dawnspire boss gate — sigils lit, Warden exposed. Pulse it down!', 30);
 }
 
 startLevel(0, false);

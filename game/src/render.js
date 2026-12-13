@@ -2,9 +2,14 @@
 // explore, HUD, side panel and every overlay screen. Pure presentation —
 // this file never changes game state.
 
-import { VIEW, BOARD, PANEL, DIFFICULTIES, formatClock, formatScore } from './config.js';
+import {
+  VIEW, BOARD, PANEL, DIFFICULTIES, WORLDS, TOTAL_LEVELS, TOTAL_LORE,
+  formatClock, formatScore,
+} from './config.js';
 import { cellIndex } from './rng-maze.js';
-import { gateIsOpen, gateIsWarning, gateSecondsToChange, goldParSeconds } from './mechanics.js';
+import {
+  gateIsOpen, gateIsWarning, gateSecondsToChange, goldParSeconds, ACHIEVEMENTS,
+} from './mechanics.js';
 
 export function boardGeometry(level) {
   // One cell is one square on screen; walls are drawn as thick segments
@@ -136,6 +141,24 @@ function drawPortal(ctx, x, y, r, time, unlocked, accent, labelBelow = false) {
 function drawPlayer(ctx, x, y, r, time, state) {
   const p = state.player;
   if (p.invuln > 0 && Math.floor(time * 14) % 2 === 0) ctx.globalAlpha = 0.35;
+  // soft shadow + a walking bob that squashes the cloak as it moves
+  ctx.beginPath();
+  ctx.ellipse(x, y + r * 1.18, r * 0.85, r * 0.3, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.fill();
+  const bob = Math.abs(Math.sin(time * 11)) * r * 0.16 * (p.moving || 0);
+  y -= bob;
+  // scarf streaming behind the direction of travel
+  ctx.beginPath();
+  const sway = Math.sin(time * 7) * r * 0.22;
+  ctx.moveTo(x - p.faceX * r * 0.3, y - r * 0.75);
+  ctx.quadraticCurveTo(x - p.faceX * r * 1.5, y - r * 0.55 + sway,
+    x - p.faceX * r * (1.7 + (p.moving || 0) * 0.5), y - r * 0.15 + sway * 1.6);
+  ctx.quadraticCurveTo(x - p.faceX * r * 1.1, y - r * 0.2 + sway,
+    x - p.faceX * r * 0.25, y - r * 0.35);
+  ctx.closePath();
+  ctx.fillStyle = '#c9403d';
+  ctx.fill();
   // cloak
   ctx.beginPath();
   ctx.moveTo(x, y - r * 1.25);
@@ -182,6 +205,24 @@ function drawPlayer(ctx, x, y, r, time, state) {
 
 function drawSentinel(ctx, x, y, r, time, enemy, color) {
   const wob = Math.sin(time * 5 + enemy.hue * 2) * r * 0.1;
+  ctx.beginPath();
+  ctx.ellipse(x, y + r * 1.25, r * 0.9, r * 0.28, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.fill();
+  // writhing tendril skirt: it does not walk, it pours along the floor
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = 'round';
+  for (let i = -2; i <= 2; i++) {
+    const sway = Math.sin(time * 6 + enemy.hue * 2 + i * 1.4) * r * 0.34;
+    ctx.beginPath();
+    ctx.moveTo(x + i * r * 0.36, y + r * 0.85 + wob);
+    ctx.quadraticCurveTo(x + i * r * 0.42 + sway, y + r * 1.2 + wob,
+      x + i * r * 0.5 + sway * 1.5, y + r * 1.5 + wob);
+    ctx.globalAlpha = 0.75;
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
   ctx.beginPath();
   ctx.ellipse(x, y + wob, r * 0.95, r * 1.1, 0, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(16,10,24,0.92)';
@@ -234,6 +275,20 @@ function drawBoss(ctx, x, y, r, time, boss, state) {
     ctx.fillStyle = i < state.sigilsGot ? '#8cffc1' : '#ff6b6b';
     ctx.fill();
   }
+  // rotating rune ring, always turning: the Warden is a mechanism
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(time * 0.9);
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4;
+    ctx.beginPath();
+    ctx.arc(Math.cos(a) * r * 1.72, Math.sin(a) * r * 1.72, r * 0.1, 0, Math.PI * 2);
+    ctx.fillStyle = shielded ? '#ff8f8f' : '#ffd166';
+    ctx.globalAlpha = 0.8;
+    ctx.fill();
+  }
+  ctx.restore();
+  ctx.globalAlpha = 1;
   if (shielded) {
     ctx.beginPath();
     ctx.arc(x, y, r * 1.55, 0, Math.PI * 2);
@@ -255,6 +310,81 @@ function drawBoss(ctx, x, y, r, time, boss, state) {
     (bw - 3) * Math.max(0, boss.hp / boss.maxHp), 6, 3);
   ctx.fillStyle = shielded ? '#ff6b6b' : '#ffd166';
   ctx.fill();
+}
+
+// A gloam wisp: a stolen spark with a flame tail, eyes fixed on you.
+// Fast and fragile — the pulse scatters it, a touch burns you both.
+function drawWisp(ctx, x, y, r, time, wisp, geo) {
+  for (const t of wisp.trail) {
+    const tp = cellToPx(geo, t.x, t.y);
+    ctx.globalAlpha = Math.max(0, t.life) * 0.55;
+    ctx.beginPath();
+    ctx.arc(tp.x, tp.y, r * 0.5 * t.life + 1.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#7dd8ff';
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  const flick = 1 + Math.sin(time * 17 + wisp.hue * 3) * 0.14;
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, r * 2.5);
+  glow.addColorStop(0, 'rgba(168,240,255,0.8)');
+  glow.addColorStop(0.45, 'rgba(125,216,255,0.28)');
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(x - r * 2.5, y - r * 2.5, r * 5, r * 5);
+  // flame body: teardrop leaning with its flicker
+  ctx.beginPath();
+  ctx.moveTo(x, y - r * 1.5 * flick);
+  ctx.quadraticCurveTo(x + r * 0.85, y - r * 0.2, x + r * 0.6, y + r * 0.75);
+  ctx.quadraticCurveTo(x, y + r * 1.05, x - r * 0.6, y + r * 0.75);
+  ctx.quadraticCurveTo(x - r * 0.85, y - r * 0.2, x, y - r * 1.5 * flick);
+  ctx.fillStyle = '#bffcff';
+  ctx.fill();
+  ctx.strokeStyle = '#3d9bc9';
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x, y + r * 0.18, r * 0.34, 0, Math.PI * 2);
+  ctx.fillStyle = '#fff6d8';
+  ctx.fill();
+  ctx.fillStyle = '#12303f';
+  ctx.beginPath();
+  ctx.arc(x - r * 0.2, y - r * 0.28, r * 0.09, 0, Math.PI * 2);
+  ctx.arc(x + r * 0.2, y - r * 0.28, r * 0.09, 0, Math.PI * 2);
+  ctx.fill();
+  text(ctx, 'WISP', x, y + r * 1.5, 9, '#a8f0ff', 'center', 800);
+}
+
+// Your best clear, replayed: a pale lantern racing the same corridors.
+function drawGhost(ctx, x, y, r, time, done) {
+  ctx.save();
+  ctx.globalAlpha = done ? 0.35 : 0.62;
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, r * 2.4);
+  glow.addColorStop(0, 'rgba(200,230,255,0.55)');
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(x - r * 2.4, y - r * 2.4, r * 4.8, r * 4.8);
+  ctx.beginPath();
+  ctx.moveTo(x, y - r * 1.2);
+  ctx.quadraticCurveTo(x + r * 1.0, y - r * 0.1, x + r * 0.8, y + r * 1.1);
+  ctx.quadraticCurveTo(x, y + r * 0.75, x - r * 0.8, y + r * 1.1);
+  ctx.quadraticCurveTo(x - r * 1.0, y - r * 0.1, x, y - r * 1.2);
+  ctx.fillStyle = '#cfe8ff';
+  ctx.fill();
+  ctx.strokeStyle = '#7fb6d9';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x, y - r * 0.5, r * 0.4, 0, Math.PI * 2);
+  ctx.fillStyle = '#eef7ff';
+  ctx.fill();
+  ctx.fillStyle = '#33506a';
+  ctx.beginPath();
+  ctx.arc(x - r * 0.15, y - r * 0.55, r * 0.07, 0, Math.PI * 2);
+  ctx.arc(x + r * 0.15, y - r * 0.55, r * 0.07, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  text(ctx, done ? 'GHOST · FINISHED' : 'GHOST', x, y - r * 1.65, 9.5,
+    'rgba(191,233,255,0.95)', 'center', 800);
 }
 
 // A waystone portal: twin cyan rings, labelled, with orbiting sparks so
@@ -333,6 +463,91 @@ function drawRuneGate(ctx, x, y, cellR, time, gate) {
     'center', 800);
 }
 
+// Each world dresses its floors differently, deterministically by cell
+// hash: moss tufts, forge cracks, ice shards, void runes, dawn petals.
+// Charted ground should look like somewhere, not just a colour.
+function drawFloorArt(ctx, worldIndex, c, ox, oy, cell, world, time) {
+  const hash = (c.x * 73856093) ^ (c.y * 19349663) ^ (worldIndex * 83492791);
+  const kind = Math.abs(hash) % 11;
+  if (kind > 4) return;
+  const px = ox + (c.x + 0.5) * cell;
+  const py = oy + (c.y + 0.5) * cell;
+  const u = cell / 44;
+  ctx.save();
+  ctx.translate(px, py);
+  if (worldIndex === 0) { // moss tufts + tiny mushrooms
+    ctx.strokeStyle = 'rgba(159,232,177,0.65)';
+    ctx.lineWidth = 1.8;
+    for (let i = -1; i <= 1; i++) {
+      ctx.beginPath();
+      ctx.moveTo(i * 7 * u, 8 * u);
+      ctx.quadraticCurveTo(i * 9 * u, -2 * u, i * 11 * u, -9 * u);
+      ctx.stroke();
+    }
+    if (kind === 0) {
+      ctx.beginPath();
+      ctx.arc(9 * u, 4 * u, 5 * u, Math.PI, 0);
+      ctx.fillStyle = '#e8f5d8';
+      ctx.fill();
+      ctx.fillRect(7.6 * u, 4 * u, 2.8 * u, 5 * u);
+    }
+  } else if (worldIndex === 1) { // forge cracks glowing with heat
+    const heat = 0.45 + Math.sin(time * 2.4 + c.x + c.y * 2) * 0.3;
+    ctx.strokeStyle = `rgba(255,150,70,${heat})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-13 * u, 6 * u);
+    ctx.lineTo(-4 * u, 0);
+    ctx.lineTo(3 * u, 5 * u);
+    ctx.lineTo(13 * u, -3 * u);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-4 * u, 0);
+    ctx.lineTo(-1 * u, 10 * u);
+    ctx.stroke();
+  } else if (worldIndex === 2) { // ice shards + snow sparkle
+    ctx.fillStyle = 'rgba(191,233,255,0.75)';
+    ctx.beginPath();
+    ctx.moveTo(-8 * u, 9 * u);
+    ctx.lineTo(-3 * u, -10 * u);
+    ctx.lineTo(2 * u, 9 * u);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(1 * u, 9 * u);
+    ctx.lineTo(7 * u, -5 * u);
+    ctx.lineTo(11 * u, 9 * u);
+    ctx.closePath();
+    ctx.globalAlpha = 0.6;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  } else if (worldIndex === 3) { // void runes, slowly breathing
+    const pulse = 0.4 + Math.sin(time * 1.8 + c.x * 2 + c.y) * 0.3;
+    ctx.strokeStyle = `rgba(211,184,255,${pulse})`;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(0, 0, 9 * u, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, -9 * u); ctx.lineTo(8 * u, 6 * u); ctx.lineTo(-8 * u, 6 * u);
+    ctx.closePath();
+    ctx.stroke();
+  } else { // dawn petals scattered on rose stone
+    for (let i = 0; i < 3; i++) {
+      const a = (hash >> (i * 4)) % 6;
+      ctx.save();
+      ctx.translate(Math.cos(a) * 8 * u, Math.sin(a) * 7 * u);
+      ctx.rotate(a);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 6 * u, 3 * u, 0, 0, Math.PI * 2);
+      ctx.fillStyle = i ? 'rgba(255,201,163,0.7)' : 'rgba(255,158,125,0.8)';
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
 function drawBoard(ctx, state, time) {
   const level = state.level;
   const world = level.world;
@@ -364,13 +579,7 @@ function drawBoard(ctx, state, time) {
       ? ((c.x + c.y) % 2 ? world.floorA : world.floorB)
       : '#12202b';
     ctx.fillRect(ox + c.x * cell, oy + c.y * cell, cell + 0.5, cell + 0.5);
-    if (seen && (c.x * 7 + c.y * 13) % 9 === 0) {
-      ctx.fillStyle = world.accent + '44';
-      ctx.beginPath();
-      ctx.arc(ox + (c.x + 0.5) * cell, oy + (c.y + 0.5) * cell,
-        Math.max(1.6, cell * 0.05), 0, Math.PI * 2);
-      ctx.fill();
-    }
+    if (seen) drawFloorArt(ctx, level.spec.world, c, ox, oy, cell, world, time);
   }
 
   // Walls as beveled stone segments on cell edges: a dark base stroke,
@@ -399,6 +608,30 @@ function drawBoard(ctx, state, time) {
   wallPass(cell * 0.34, (seen) => seen ? world.wallEdge : '#16242f', cell * 0.05);
   wallPass(cell * 0.27, (seen) => seen ? world.wall : '#24384a');
   wallPass(cell * 0.10, (seen) => seen ? world.wallTop : '#33506a', -cell * 0.07);
+  // Lit corner posts where charted walls meet: the maze reads built.
+  for (const c of level.cells) {
+    if (!exploredCell(c.x, c.y)) continue;
+    if ((c.walls[0] || c.walls[3]) && (c.x * 3 + c.y * 5) % 4 === 0) {
+      const px = ox + c.x * cell, py = oy + c.y * cell;
+      ctx.beginPath();
+      ctx.arc(px, py, Math.max(2.4, cell * 0.09), 0, Math.PI * 2);
+      ctx.fillStyle = world.accent;
+      ctx.globalAlpha = 0.55 + Math.sin(time * 3 + c.x + c.y) * 0.25;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+  // Ambient motes drifting through charted air, tinted per world.
+  for (let i = 0; i < 34; i++) {
+    const mx = ox + ((i * 197.3 + time * (7 + (i % 4) * 3)) % Math.max(1, boardW));
+    const my = oy + ((i * 131.7 + Math.sin(time * 0.9 + i * 2.1) * 22 + boardH) % Math.max(1, boardH));
+    ctx.globalAlpha = 0.14 + (i % 3) * 0.08;
+    ctx.beginPath();
+    ctx.arc(mx, my, 1.5 + (i % 3) * 0.7, 0, Math.PI * 2);
+    ctx.fillStyle = world.accent;
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
 
   const at = (cx, cy) => cellToPx(geo, cx + 0.5, cy + 0.5);
   const cellR = cell / 2;
@@ -540,6 +773,34 @@ function drawBoard(ctx, state, time) {
     drawBoss(ctx, p.x, p.y, cellR * 0.78, time, level.boss, state);
   }
 
+  // Objective beacon: a thin light column on the current target once
+  // its cell is charted, so the next job is visible across the board.
+  if (state.objective && state.mode === 'playing' &&
+      exploredCell(state.objective.x, state.objective.y)) {
+    const op = at(state.objective.x, state.objective.y);
+    const beam = ctx.createLinearGradient(0, op.y - cell * 2.4, 0, op.y);
+    beam.addColorStop(0, 'rgba(0,0,0,0)');
+    beam.addColorStop(1, 'rgba(255,217,138,0.34)');
+    ctx.fillStyle = beam;
+    ctx.fillRect(op.x - 3, op.y - cell * 2.4, 6, cell * 2.4);
+    ctx.beginPath();
+    ctx.arc(op.x, op.y - cell * 0.62 + Math.sin(time * 4) * 3, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffd98a';
+    ctx.fill();
+  }
+
+  for (const wisp of level.wisps) {
+    if (wisp.gone > 0) continue;
+    const c = { x: Math.floor(wisp.x), y: Math.floor(wisp.y) };
+    if (!exploredCell(c.x, c.y)) continue;
+    const p = cellToPx(geo, wisp.x, wisp.y);
+    drawWisp(ctx, p.x, p.y, cellR * 0.44, time, wisp, geo);
+  }
+  if (state.ghostPos) {
+    const gp = cellToPx(geo, state.ghostPos.x, state.ghostPos.y);
+    drawGhost(ctx, gp.x, gp.y, cellR * 0.52, time, state.ghostPos.done);
+  }
+
   // lantern pulse ring
   if (state.pulseFx > 0) {
     const p = cellToPx(geo, state.player.x, state.player.y);
@@ -574,7 +835,7 @@ function drawBoard(ctx, state, time) {
   const dark = ctx.createRadialGradient(pp.x, pp.y, lanternR * 0.25, pp.x, pp.y, lanternR * 1.9);
   dark.addColorStop(0, 'rgba(255,214,140,0.10)');
   dark.addColorStop(0.45, 'rgba(0,0,0,0)');
-  dark.addColorStop(1, 'rgba(2,6,10,0.62)');
+  dark.addColorStop(1, 'rgba(2,6,10,0.48)');
   ctx.fillStyle = dark;
   ctx.fillRect(ox - 4, oy - 4, boardW + 8, boardH + 8);
 
@@ -658,7 +919,7 @@ function objectiveLines(state) {
     });
     lines.push({
       done: !level.boss || level.boss.down,
-      label: 'Pulse the Hollow Warden down (SPACE)',
+      label: 'Pulse the Hollow Warden down',
     });
   }
   lines.push({ done: state.mode === 'clear', label: 'Reach the EXIT portal' });
@@ -668,12 +929,12 @@ function objectiveLines(state) {
 function drawPanel(ctx, state, time) {
   drawMinimap(ctx, state, time);
   const y = PANEL.y + 276;
-  panelBox(ctx, PANEL.x, y, PANEL.width, 152);
+  panelBox(ctx, PANEL.x, y, PANEL.width, 176);
   text(ctx, 'OBJECTIVES', PANEL.x + 18, y + 24, 14, '#ffd98a', 'left', 800);
   const objectives = objectiveLines(state);
-  const objStep = objectives.length > 3 ? 21 : 27;
+  const objStep = objectives.length > 3 ? 18 : 24;
   objectives.forEach((line, i) => {
-    const ly = y + 50 + i * objStep;
+    const ly = y + 44 + i * objStep;
     text(ctx, line.done ? '✓' : '○', PANEL.x + 22, ly, 16,
       line.done ? '#8cffc1' : 'rgba(255,255,255,0.6)', 'center', 800);
     text(ctx, line.label, PANEL.x + 42, ly, 15,
@@ -702,20 +963,44 @@ function drawPanel(ctx, state, time) {
     ctx.restore();
     text(ctx, target.label, cx, cy + 44, 11, '#ffd98a', 'center', 800);
   }
-  const ly2 = y + 166;
+  // Medal pace: the bar drains toward the gold/silver/bronze pars, so
+  // every second visibly costs a medal tier.
+  const paceY = y + 134;
+  const frac = Math.max(0, Math.min(1, state.timeLeft / state.level.timeLimit));
+  text(ctx, 'MEDAL PACE', PANEL.x + 18, paceY - 4, 11, '#ffd98a', 'left', 800);
+  roundRect(ctx, PANEL.x + 110, paceY - 10, PANEL.width - 128, 11, 5);
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  ctx.fill();
+  roundRect(ctx, PANEL.x + 110, paceY - 10, (PANEL.width - 128) * frac, 11, 5);
+  ctx.fillStyle = frac >= 0.45 ? '#ffd166' : frac >= 0.28 ? '#cfd8e3'
+    : frac >= 0.12 ? '#d98a4b' : '#ff8f8f';
+  ctx.fill();
+  for (const par of [0.45, 0.28, 0.12]) {
+    const px = PANEL.x + 110 + (PANEL.width - 128) * par;
+    ctx.fillStyle = 'rgba(0,0,0,0.7)';
+    ctx.fillRect(px - 1, paceY - 12, 2, 15);
+  }
+  const ghostLine = state.ghost
+    ? `👻 ghost best ${formatClock(state.ghost.time)}${state.ghostPos && state.ghostPos.done ? ' — it finished first!' : ' — race it'}`
+    : '👻 no ghost yet — clear this maze to set one';
+  text(ctx, ghostLine, PANEL.x + 18, paceY + 16, 12, 'rgba(191,233,255,0.92)', 'left', 700);
+  text(ctx, `★ achievements ${state.achievements.size}/${ACHIEVEMENTS.length} · ${state.seedLabel}`,
+    PANEL.x + 18, paceY + 34, 12, 'rgba(255,217,138,0.9)', 'left', 700);
+  const ly2 = y + 188;
   panelBox(ctx, PANEL.x, ly2, PANEL.width, PANEL.height - (ly2 - PANEL.y));
-  text(ctx, 'LEGEND · CONTROLS', PANEL.x + 18, ly2 + 22, 13, '#ffd98a', 'left', 800);
+  text(ctx, 'LEGEND · CONTROLS', PANEL.x + 18, ly2 + 18, 13, '#ffd98a', 'left', 800);
   const rows = [
     ['◆ gem +100 · ▤ lore +200', '⚿ key opens door'],
     ['◎ waystone = portal pair', '▦ rune gate cycles shut'],
     ['✦ sigil weakens boss', '▲ spikes hurt'],
+    ['☄ wisp: fast, pulse scatters', '👻 ghost = your best clear'],
     ['WASD / arrows move', 'SHIFT dash · SPACE pulse'],
     ['Click / tap: walk there', 'T trail hint · H help'],
-    ['P pause · R restart', 'M mute · 1/2/3 difficulty'],
+    ['P pause · R restart', 'L level map · D daily delve'],
   ];
   rows.forEach((row, i) => {
-    text(ctx, row[0], PANEL.x + 18, ly2 + 44 + i * 17.5, 11.5, 'rgba(244,236,216,0.88)', 'left', 600);
-    text(ctx, row[1], PANEL.x + 172, ly2 + 44 + i * 17.5, 11.5, 'rgba(244,236,216,0.88)', 'left', 600);
+    text(ctx, row[0], PANEL.x + 18, ly2 + 36 + i * 13.5, 10.5, 'rgba(244,236,216,0.88)', 'left', 600);
+    text(ctx, row[1], PANEL.x + 176, ly2 + 36 + i * 13.5, 10.5, 'rgba(244,236,216,0.88)', 'left', 600);
   });
 }
 
@@ -729,12 +1014,12 @@ function drawTopBar(ctx, state) {
   const urgent = state.timeLeft <= 20 && state.mode === 'playing';
   text(ctx, `⏱ ${formatClock(state.timeLeft)}`, 700, 46, 27,
     urgent ? '#ff8f8f' : '#f4ecd8', 'center', 900);
-  text(ctx, `SCORE ${formatScore(state.score)}`, 850, 46, 19, '#f4ecd8', 'center', 800);
+  text(ctx, `SCORE ${formatScore(state.score)}`, 828, 46, 19, '#f4ecd8', 'center', 800);
   for (let i = 0; i < state.maxHearts; i++) {
-    drawHeart(ctx, 948 + i * 27, 46, 10.5, i < state.hearts);
+    drawHeart(ctx, 918 + i * 24, 46, 10, i < state.hearts);
   }
   text(ctx, `◆ ${state.gemsGot}/${level.gems.length}  ⚿ ${state.hasKey ? 'KEY' : '—'}  ✦ ${state.sigilsGot}/${level.sigils.length || 0}  ▤ lore ${state.loreGot}/${level.lore.length}  steps ${Math.floor(state.steps)}`,
-    1246, 38, 12, 'rgba(244,236,216,0.9)', 'right', 700);
+    1246, 38, 11.5, 'rgba(244,236,216,0.9)', 'right', 700);
   text(ctx, `★ gold medal: finish with ${formatClock(goldParSeconds(level.timeLimit))} left`,
     1246, 58, 11.5, state.timeLeft >= goldParSeconds(level.timeLimit)
       ? '#ffd166' : 'rgba(255,255,255,0.45)', 'right', 700);
@@ -744,6 +1029,63 @@ export function titleButtons() {
   return Object.values(DIFFICULTIES).map((d, i) => ({
     id: d.id, x: 330 + i * 215, y: 452, w: 195, h: 86, label: d.label, blurb: d.blurb,
   }));
+}
+
+export function titleActions() {
+  return [
+    { id: 'l', x: 430, y: 586, w: 200, h: 34, label: '🗺 LEVEL MAP (L)' },
+    { id: 'd', x: 650, y: 586, w: 200, h: 34, label: '☀ DAILY DELVE (D)' },
+  ];
+}
+
+// Level-select map: five worlds down, three depths across, medal book
+// shown on every cleared depth. Any depth can be entered directly.
+export function selectCells() {
+  const cells = [];
+  for (let i = 0; i < TOTAL_LEVELS; i++) {
+    const row = Math.floor(i / 3);
+    const col = i % 3;
+    cells.push({
+      index: i, x: 470 + col * 190, y: 168 + row * 84, w: 172, h: 70,
+    });
+  }
+  return cells;
+}
+
+function drawSelect(ctx, state, time) {
+  overlayShade(ctx, 0.78);
+  panelBox(ctx, 240, 78, 800, 564, 'rgba(7,13,18,0.96)');
+  text(ctx, '🗺 THE DELVE MAP', VIEW.width / 2, 118, 34, '#ffd98a', 'center', 900);
+  text(ctx, 'Fifteen mazes · five worlds · medals and ghosts remembered per depth',
+    VIEW.width / 2, 146, 14.5, 'rgba(244,236,216,0.85)', 'center', 600);
+  const medalIcon = { GOLD: '🥇 GOLD', SILVER: '🥈 SILVER', BRONZE: '🥉 BRONZE', CLEAR: '✓ CLEAR' };
+  for (let w = 0; w < WORLDS.length; w++) {
+    const wy = 168 + w * 84 + 35;
+    text(ctx, WORLDS[w].name, 452, wy - 8, 16, WORLDS[w].accent, 'right', 900);
+    text(ctx, w === 4 ? 'the climb home' : `world ${w + 1}`, 452, wy + 14, 11,
+      'rgba(255,255,255,0.55)', 'right', 600);
+  }
+  for (const cell of selectCells()) {
+    const world = WORLDS[Math.floor(cell.index / 3)];
+    const depth = cell.index % 3;
+    const active = state.selectIndex === cell.index;
+    const medal = state.medals[cell.index];
+    roundRect(ctx, cell.x, cell.y, cell.w, cell.h, 12);
+    ctx.fillStyle = active ? 'rgba(255,209,102,0.24)' : 'rgba(255,255,255,0.06)';
+    ctx.fill();
+    ctx.strokeStyle = active ? '#ffd166' : world.accent + '88';
+    ctx.lineWidth = active ? 3 : 1.5;
+    ctx.stroke();
+    text(ctx, `${Math.floor(cell.index / 3) + 1}-${depth + 1}${depth === 2 ? ' · BOSS' : ''}`,
+      cell.x + cell.w / 2, cell.y + 22, 17, active ? '#ffd98a' : '#f4ecd8', 'center', 900);
+    text(ctx, medal ? medalIcon[medal] : '— uncharted —',
+      cell.x + cell.w / 2, cell.y + 46, 13,
+      medal ? '#ffd166' : 'rgba(255,255,255,0.5)', 'center', 700);
+  }
+  text(ctx, `★ achievements ${state.achievements.size}/${ACHIEVEMENTS.length} · ${state.difficulty.label} · ${state.seedLabel}`,
+    VIEW.width / 2, 600, 14, 'rgba(255,217,138,0.9)', 'center', 700);
+  text(ctx, 'Arrows / WASD choose · ENTER delve there · ESC title',
+    VIEW.width / 2, 624, 14.5, '#8cffc1', 'center', 800);
 }
 
 function overlayShade(ctx, alpha = 0.72) {
@@ -756,13 +1098,13 @@ function drawTitle(ctx, state, time) {
   panelBox(ctx, 250, 92, 780, 536, 'rgba(7,13,18,0.94)');
   text(ctx, '🏮', VIEW.width / 2, 150 + Math.sin(time * 2) * 4, 44, '#ffd98a', 'center');
   text(ctx, 'LANTERN DEEP', VIEW.width / 2, 205, 58, '#ffd98a', 'center', 900);
-  text(ctx, 'Twelve mazes. Four worlds. One small light against the Hollow.',
+  text(ctx, 'Fifteen mazes. Five worlds. One small light against the Hollow.',
     VIEW.width / 2, 248, 18, '#f4ecd8', 'center', 600);
   const features = [
     'Chart a map that fills as you explore — the EXIT is marked, the route is not.',
-    'Brass keys, barred doors, spike traps, hunting sentinels and sigil boss gates.',
-    'Waystone portals, cycling rune gates and 36 hidden lore tablets to collect.',
-    'Every run is timed and counted: gems, lore, steps, hints, seconds and medals score.',
+    'Brass keys, barred doors, spikes, sentinels, gloam wisps and sigil boss gates.',
+    'Waystone portals, rune gates, 45 lore tablets and a ghost of your best clear.',
+    'Timed and counted: gems, lore, steps, hints, medal pace and 12 achievements.',
   ];
   features.forEach((f, i) =>
     text(ctx, f, VIEW.width / 2, 292 + i * 27, 15.5, 'rgba(244,236,216,0.88)', 'center', 600));
@@ -779,10 +1121,19 @@ function drawTitle(ctx, state, time) {
     wrapText(ctx, b.blurb, b.x + b.w / 2, b.y + 56, b.w - 22, 12.5, 'rgba(244,236,216,0.8)');
   }
   text(ctx, 'Click a difficulty (or press 1 / 2 / 3), then ENTER to descend',
-    VIEW.width / 2, 574, 16, '#8cffc1', 'center', 800);
+    VIEW.width / 2, 562, 16, '#8cffc1', 'center', 800);
+  for (const b of titleActions()) {
+    roundRect(ctx, b.x, b.y, b.w, b.h, 10);
+    ctx.fillStyle = 'rgba(255,255,255,0.07)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,217,138,0.55)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    text(ctx, b.label, b.x + b.w / 2, b.y + b.h / 2, 14, '#ffd98a', 'center', 800);
+  }
   if (state.best > 0) {
-    text(ctx, `Best campaign score: ${formatScore(state.best)}`,
-      VIEW.width / 2, 602, 14, 'rgba(255,255,255,0.65)', 'center', 600);
+    text(ctx, `Best campaign score: ${formatScore(state.best)} · ★ ${state.achievements.size}/${ACHIEVEMENTS.length} achievements`,
+      VIEW.width / 2, 640, 13.5, 'rgba(255,255,255,0.65)', 'center', 600);
   }
 }
 
@@ -815,13 +1166,16 @@ function drawHelp(ctx) {
     ['Boss gates', 'Light all 3 sigils, then pulse the Hollow Warden down'],
     ['Waystones', 'Step on a cyan waystone to arrive at its twin across the maze'],
     ['Rune gates', 'They cycle open/shut on a countdown — wait, or dash through for +50'],
-    ['Lore + medals', '3 lore tablets hide per maze (+200); finish fast for gold/silver/bronze'],
+    ['Gloam wisps', 'Fast sparks from Emberdeep on — pulse scatters them, touch burns'],
+    ['Ghost racing', 'Your fastest clear replays as a pale lantern; beat it for +750'],
+    ['Lore + medals', '3 lore tablets per maze (45 total); medal pace bar races the pars'],
+    ['Map + daily', 'L opens the delve map (medals per depth); D is today\'s daily seed'],
     ['Costs', 'Spikes, sentinels and the clock all take hearts or time'],
     ['Pause / restart', 'P pauses · R restarts the level · M mutes · H closes this'],
   ];
   rows.forEach((row, i) => {
-    text(ctx, row[0], 380, 198 + i * 37, 15, '#ffd98a', 'left', 800);
-    wrapTextLeft(ctx, row[1], 545, 198 + i * 37, 370, 13.5);
+    text(ctx, row[0], 380, 192 + i * 31, 14.5, '#ffd98a', 'left', 800);
+    wrapTextLeft(ctx, row[1], 545, 192 + i * 31, 370, 13);
   });
   text(ctx, 'Press H or click anywhere to return', VIEW.width / 2, 575, 15, '#8cffc1', 'center', 700);
 }
@@ -906,7 +1260,13 @@ export function drawGame(ctx, state, time) {
       : 'Find the brass key, open the way, reach the EXIT',
     VIEW.width / 2, 385, 17, world.accent, 'center', 800);
   }
+  if (state.toast && time < state.toastUntil) {
+    const tw = Math.max(420, state.toast.length * 9.2);
+    panelBox(ctx, 462 - tw / 2, 100, tw, 42, 'rgba(40,30,8,0.94)');
+    text(ctx, state.toast, 462, 122, 15.5, '#ffd166', 'center', 800);
+  }
   if (state.mode === 'title') drawTitle(ctx, state, time);
+  if (state.mode === 'select') drawSelect(ctx, state, time);
   if (state.mode === 'help') drawHelp(ctx);
   if (state.mode === 'paused') {
     overlayShade(ctx, 0.6);
@@ -941,12 +1301,13 @@ export function drawGame(ctx, state, time) {
   }
   if (state.mode === 'victory') {
     drawEndPanel(ctx, state, '🏮 DAWN, AT LAST',
-      'All twelve mazes charted. The lantern comes home.',
+      'All fifteen mazes charted, Mossgate to Dawnspire. The lantern comes home.',
       [
         ['Final score', formatScore(state.score)],
         ['Difficulty', state.difficulty.label],
         ['Total steps', String(Math.floor(state.campaignSteps))],
-        ['Gems · lore gathered', `${state.campaignGems} · ${state.campaignLore}/36`],
+        ['Gems · lore gathered', `${state.campaignGems} · ${state.campaignLore}/${TOTAL_LORE}`],
+        ['Achievements', `${state.achievements.size}/${ACHIEVEMENTS.length}`],
         ['Best score', formatScore(Math.max(state.best, state.score))],
       ],
       'ENTER — delve again · ESC — title', '#ffd98a');

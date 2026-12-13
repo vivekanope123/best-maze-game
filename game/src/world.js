@@ -151,9 +151,27 @@ export function buildLevel(index, seed, difficulty) {
     sentinelCount, 5,
   );
   const sentinels = sentinelSpots.map((p, i) => ({
-    x: p.x + 0.5, y: p.y + 0.5, home: { ...p },
+    x: p.x + 0.5, y: p.y + 0.5, home: { ...p }, kind: 'sentinel',
     path: [], step: 0, stun: 0, repath: i * 0.37, hue: i,
     speed: (1.28 + spec.world * 0.18) * difficulty.enemyScale,
+  }));
+
+  // Gloam wisps: a second enemy kind from Emberdeep on. Much faster
+  // than sentinels and they hunt from further away, but a lantern
+  // pulse scatters one for a long while and a touch dissipates it
+  // (it re-forms at its home cell seconds later). They turn the
+  // dash from a convenience into the escape tool it should be.
+  const wispSpots = pickSpread(
+    rng,
+    farCells.filter((p) => free(p) &&
+      !sentinelSpots.some((s) => s.x === p.x && s.y === p.y)),
+    spec.wisps, 6,
+  );
+  const wisps = wispSpots.map((p, i) => ({
+    x: p.x + 0.5, y: p.y + 0.5, home: { ...p }, kind: 'wisp',
+    path: [], step: 0, stun: 0, repath: i * 0.23, hue: i + 3,
+    gone: 0, trail: [],
+    speed: (2.15 + spec.world * 0.12) * difficulty.enemyScale,
   }));
 
   // The guardian waits two cells short of the exit on the solution route,
@@ -175,7 +193,7 @@ export function buildLevel(index, seed, difficulty) {
     cols, rows, cells, start, exit, solution,
     door, key: { ...key, taken: false },
     sigils: sigils.map((p) => ({ ...p, taken: false })),
-    gems, traps, oil, hearts, sentinels, boss, portals, lore, gates,
+    gems, traps, oil, hearts, sentinels, wisps, boss, portals, lore, gates,
     timeLimit: Math.round(spec.baseTime * difficulty.timeScale),
     explored: new Set(),
   };

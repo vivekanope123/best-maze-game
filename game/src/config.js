@@ -20,8 +20,10 @@ export const DIFFICULTIES = {
   },
 };
 
-// Four worlds, three depths each. Depth 3 of every world is a boss gate:
-// three sigils must be lit before the guardian can be hurt.
+// Five worlds, three depths each. Depth 3 of every world is a boss gate:
+// three sigils must be lit before the guardian can be hurt. The fifth
+// world, Dawnspire, is where the delve climbs back toward morning —
+// bigger mazes, faster wisps, and the last Warden under a rose sky.
 export const WORLDS = [
   {
     name: 'MOSSGATE', epithet: 'Roots remember every footstep',
@@ -47,6 +49,12 @@ export const WORLDS = [
     wall: '#54388c', wallTop: '#9a76d9', wallEdge: '#120826', accent: '#d3b8ff',
     glow: '#ffe9a8', gem: '#e2a8ff', enemy: '#ff8fd1',
   },
+  {
+    name: 'DAWNSPIRE', epithet: 'Climb, and the dark has to let go',
+    sky: ['#3a1c2e', '#170a18'], floorA: '#4a2a3a', floorB: '#402435',
+    wall: '#8c4a5e', wallTop: '#e89a7d', wallEdge: '#240e1c', accent: '#ffc9a3',
+    glow: '#fff3c4', gem: '#ffd166', enemy: '#ff9e7d',
+  },
 ];
 
 export function levelSpec(index) {
@@ -62,6 +70,8 @@ export function levelSpec(index) {
     cols: 13 + world * 2 + depth * 2 + (boss ? 2 : 0),
     rows: 9 + world + depth + (boss ? 1 : 0),
     sentinels: 1 + world + depth,
+    // Gloam wisps join from Emberdeep on: fast, fragile, relentless.
+    wisps: world === 0 ? 0 : Math.min(4, world + (boss ? 1 : 0)),
     gems: 6 + world * 2 + depth * 2,
     traps: 2 + world * 2 + depth * 2,
     sigils: boss ? 3 : 0,
@@ -70,12 +80,14 @@ export function levelSpec(index) {
   };
 }
 
-export const TOTAL_LEVELS = 12;
+export const TOTAL_LEVELS = 15;
+export const TOTAL_LORE = TOTAL_LEVELS * 3; // three tablets per maze
 
 export const SCORE = {
   gem: 100, key: 250, sigil: 300, oil: 40, heart: 150,
-  stun: 60, bossHit: 400, bossDown: 1500, clear: 1000, secondLeft: 12,
-  lore: 200, portal: 25, gateDash: 50,
+  stun: 60, wispStun: 90, bossHit: 400, bossDown: 1500, clear: 1000,
+  secondLeft: 12, lore: 200, portal: 25, gateDash: 50,
+  achievement: 500, ghostBeat: 750,
 };
 
 export function formatClock(seconds) {
