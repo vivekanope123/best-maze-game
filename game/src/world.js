@@ -4,9 +4,10 @@
 
 import { levelSpec, WORLDS } from './config.js';
 import {
-  makeRng, shuffle, carveMaze, bfsDistances, bfsPath,
+  makeRng, shuffle, carveWith, bfsDistances, bfsPath,
   cellIndex, deadEnds,
 } from './rng-maze.js';
+import { TOOLS } from './mechanics.js';
 
 function farthestCell(dist, cols, rows, exclude = new Set()) {
   let best = { x: cols - 1, y: rows - 1 };
@@ -41,7 +42,7 @@ export function buildLevel(index, seed, difficulty) {
   const spec = levelSpec(index);
   const rng = makeRng(seed * 7919 + index * 104729 + 17);
   const { cols, rows } = spec;
-  const cells = carveMaze(cols, rows, rng, spec.braid);
+  const cells = carveWith(spec.generator, cols, rows, rng, spec.braid);
   const start = { x: 0, y: rows - 1 };
   const fromStart = bfsDistances(cells, cols, rows, start);
   const exit = farthestCell(fromStart.dist, cols, rows);
@@ -125,8 +126,18 @@ export function buildLevel(index, seed, difficulty) {
     free(p) && fromStart.dist[cellIndex(cols, p.x, p.y)] >= solution.length * 0.62), 1, 0);
   portalFar.forEach(mark);
   const portals = [...portalNear, ...portalFar].map((p, i) => ({
-    ...p, id: i, phase: rng() * Math.PI * 2,
+    ...p, id: i, pairId: 0, phase: rng() * Math.PI * 2,
   }));
+  // Deep worlds (past Gloamspire) fold twice: a second waystone pair,
+  // cross-linked so route gambles chain across the whole maze.
+  if (spec.world >= 6) {
+    const extra = pickSpread(rng, allCells.filter((p) => free(p) &&
+      fromStart.dist[cellIndex(cols, p.x, p.y)] >= 5), 2, 9);
+    extra.forEach(mark);
+    extra.forEach((p, i) => portals.push({
+      ...p, id: portals.length, pairId: 1, phase: rng() * Math.PI * 2,
+    }));
+  }
 
   // Lore tablets hide in dead ends the solution never visits: the
   // completionist detour, three per maze.
@@ -186,6 +197,54 @@ export function buildLevel(index, seed, difficulty) {
     speed: (2.15 + spec.world * 0.12) * difficulty.enemyScale,
   }));
 
+  // Keeper tools: six kinds scattered to far cells; the belt holds one
+  // of each, spent with keys 1-6 when the maze is winning.
+  const toolKinds = shuffle(rng, TOOLS.map((t) => t.id));
+  const toolSpots = pickSpread(rng, farCells.filter(free), spec.tools, 5);
+  const tools = toolSpots.map((p, i) => ({
+    ...p, kind: toolKinds[i % toolKinds.length], taken: false,
+    phase: rng() * Math.PI * 2,
+  }));
+  tools.forEach(mark);
+
+  const occupied = new Set([
+    ...sentinelSpots, ...wispSpots,
+  ].map((p) => cellIndex(cols, p.x, p.y)));
+  const hunterSpots = (count, gap) => pickSpread(rng,
+    farCells.filter((p) => free(p) &&
+      !occupied.has(cellIndex(cols, p.x, p.y))), count, gap)
+    .map((p) => { occupied.add(cellIndex(cols, p.x, p.y)); return p; });
+
+  // Stalkers hunt by sight cone: fast in a straight corridor stare,
+  // blind behind their own back. Break line of sight to break the hunt.
+  const stalkers = hunterSpots(spec.stalkers, 7).map((p, i) => ({
+    x: p.x + 0.5, y: p.y + 0.5, home: { ...p }, kind: 'stalker',
+    path: [], step: 0, stun: 0, repath: i * 0.31, hue: i + 6,
+    face: rng() * Math.PI * 2, alert: 0,
+    speed: (1.72 + spec.world * 0.07) * difficulty.enemyScale,
+  }));
+  // Patrollers walk fixed waypoint rounds between four posts and only
+  // break round when you stray close — learn the round, slip the gap.
+  const patrollers = hunterSpots(spec.patrollers, 8).map((p, i) => {
+    const posts = pickSpread(rng, allCells.filter((q) =>
+      Math.abs(q.x - p.x) + Math.abs(q.y - p.y) >= 4 &&
+      Math.abs(q.x - p.x) + Math.abs(q.y - p.y) <= 11), 3, 4);
+    return {
+      x: p.x + 0.5, y: p.y + 0.5, home: { ...p }, kind: 'patroller',
+      path: [], step: 0, stun: 0, repath: i * 0.41, hue: i + 9,
+      posts: [{ ...p }, ...posts], postIndex: 0,
+      speed: (1.42 + spec.world * 0.06) * difficulty.enemyScale,
+    };
+  });
+  // Ambushers fold through the dark: every few seconds one appears a
+  // few cells from you with a shimmer of warning. Pulse it fast.
+  const ambushers = hunterSpots(spec.ambushers, 9).map((p, i) => ({
+    x: p.x + 0.5, y: p.y + 0.5, home: { ...p }, kind: 'ambusher',
+    path: [], step: 0, stun: 0, repath: i * 0.53, hue: i + 12,
+    foldTimer: 5 + i * 2.5 + rng() * 3, foldedAt: -99,
+    speed: (1.55 + spec.world * 0.07) * difficulty.enemyScale,
+  }));
+
   // The guardian waits two cells short of the exit on the solution route,
   // close enough that the final approach is always a confrontation.
   let boss = null;
@@ -209,7 +268,7 @@ export function buildLevel(index, seed, difficulty) {
     door, key: { ...key, taken: false },
     sigils: sigils.map((p) => ({ ...p, taken: false })),
     gems, traps, oil, hearts, sentinels, wisps, boss, portals, lore, gates,
-    shrines,
+    shrines, tools, stalkers, patrollers, ambushers,
     timeLimit: Math.round(spec.baseTime * difficulty.timeScale),
     explored: new Set(),
   };
