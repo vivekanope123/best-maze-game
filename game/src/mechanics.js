@@ -37,7 +37,45 @@ export function gateSecondsToChange(gate, time) {
 }
 
 export function portalPartner(level, portal) {
-  return level.portals.find((p) => p !== portal) || null;
+  // Two waystone pairs from the deep worlds on: twins share a pairId.
+  return level.portals.find((p) => p !== portal &&
+    (p.pairId ?? 0) === (portal.pairId ?? 0)) || null;
+}
+
+// ---- v5: six keeper tools -------------------------------------------
+// Tools are picked up into a 6-slot belt (keys 1-6) and spent when the
+// maze is winning: freeze the hunt, flare the chart, shield a hit,
+// magnet the gems, pour back time, or phase through one wall.
+export const TOOLS = [
+  { id: 'frost', icon: '❄', label: 'Frost Bell', desc: 'Freeze every hunter for 4s' },
+  { id: 'flare', icon: '☀', label: 'Chart Flare', desc: 'Chart the whole maze at once' },
+  { id: 'shield', icon: '⛨', label: 'Aegis Charm', desc: 'Block the next hit entirely' },
+  { id: 'magnet', icon: '🧲', label: 'Gem Magnet', desc: 'Pull nearby gems to you for 8s' },
+  { id: 'sand', icon: '⏳', label: 'Hourglass Sand', desc: 'Pour 25 seconds back on the clock' },
+  { id: 'phase', icon: '👻', label: 'Phase Boots', desc: 'Walk through walls for 3s' },
+];
+export function toolById(id) { return TOOLS.find((t) => t.id === id) || null; }
+
+// ---- v5: keeper upgrade drafts ---------------------------------------
+// Clearing a boss gate earns a draft: choose 1 of 3 permanent upgrades
+// for the rest of the campaign. Twelve upgrades, drafted without
+// repeats, so every campaign builds a different keeper.
+export const UPGRADES = [
+  { id: 'bright-lantern', icon: '🏮', label: 'Bright Lantern', desc: '+0.7 lantern radius, always' },
+  { id: 'swift-boots', icon: '🥾', label: 'Swift Boots', desc: '+12% move speed' },
+  { id: 'deep-lungs', icon: '🫁', label: 'Deep Lungs', desc: 'Dash stamina drains 40% slower' },
+  { id: 'strong-pulse', icon: '💥', label: 'Strong Pulse', desc: 'Pulse stuns last twice as long' },
+  { id: 'quick-pulse', icon: '⚡', label: 'Quick Pulse', desc: 'Pulse recharges 40% faster' },
+  { id: 'extra-heart', icon: '❤', label: 'Second Heart', desc: '+1 max heart, healed now' },
+  { id: 'gem-sense', icon: '◆', label: 'Gem Sense', desc: 'Gems pay +50% score' },
+  { id: 'combo-grace', icon: '🔥', label: 'Combo Grace', desc: 'Combo window lasts 7s, not 4.5s' },
+  { id: 'moth-bond', icon: '🦋', label: 'Moth Bond', desc: 'Moth gathers from twice as far' },
+  { id: 'shrine-patience', icon: '🏺', label: 'Shrine Patience', desc: 'Relic channels 40% faster, +10s more' },
+  { id: 'hint-pouch', icon: '🧭', label: 'Hint Pouch', desc: '+2 trail hints every maze' },
+  { id: 'time-keeper', icon: '⏱', label: 'Time Keeper', desc: '+15s on every maze clock' },
+];
+export function upgradeById(id) {
+  return UPGRADES.find((u) => u.id === id) || null;
 }
 
 // Lore tablets: one short line of the Deep's history per tablet, three
@@ -65,9 +103,24 @@ export const LORE_LINES = [
   '“The moth that follows your lantern is counting your gems. Let it.”',
   '“A relic shrine pays the patient: stand still, in the dark, and mean it.”',
   '“Chains of small bright deeds outshine one great one. Keep the chain.”',
+  '“Tidereach locks its doors twice: once for the key, once for the tide.”',
+  '“Stalkers hunt by sight. Break the cone, break the hunt.”',
+  '“A patroller\'s round is a promise. Learn it, then break it.”',
+  '“When the air folds beside you, pulse first and read later.”',
+  '“Thornvault roses open only for keepers who bleed politely.”',
+  '“Sandclock pours upward. So does every debt down here.”',
+  '“Bottled lightning counts seconds out loud. Do not answer.”',
+  '“Crystalhollow walls sing the route back — a semitone flat.”',
+  '“Six tools on a keeper\'s belt; the seventh is nerve.”',
+  '“Draft your upgrades like you draft your route: for the maze ahead.”',
+  '“Frost bells do not stop time. They ask it to wait outside.”',
+  '“Phase boots remember every wall they crossed. So do the walls.”',
+  '“The deep six worlds were charted by keepers who never came up.”',
+  '“Lastlight is not the end of the dark. It is the start of morning.”',
+  '“Thirty-six mazes, twelve Wardens, one lantern. Keep it lit.”',
 ];
 
-// Achievements: sixteen named feats, persisted across campaigns. Each
+// Achievements: twenty-eight named feats, persisted across campaigns. Each
 // pays score once and toasts in-game; the panel keeps the count, the
 // level-select map shows the medals they were earned beside.
 export const ACHIEVEMENTS = [
@@ -87,6 +140,18 @@ export const ACHIEVEMENTS = [
   { id: 'relic-hunter', label: 'Patient in the Dark', desc: 'Channel a relic shrine to its reward' },
   { id: 'moth-friend', label: 'Mothlight', desc: 'Let your lantern moth gather 5 gems' },
   { id: 'gloam-crown', label: 'Eclipse Crowned', desc: 'Clear the final maze of Gloamspire' },
+  { id: 'tool-user', label: 'Keeper\'s Belt', desc: 'Spend your first keeper tool' },
+  { id: 'frost-bell', label: 'Silence of Frost', desc: 'Freeze five or more hunters at once' },
+  { id: 'phase-walker', label: 'Through the Wall', desc: 'Cross a wall in phase boots' },
+  { id: 'drafter', label: 'Drafted Keeper', desc: 'Choose your first boss-gate upgrade' },
+  { id: 'full-build', label: 'Full Build', desc: 'Draft six upgrades in one campaign' },
+  { id: 'stalker-blind', label: 'Out of Sight', desc: 'Pulse a stalker mid-hunt' },
+  { id: 'ambush-turned', label: 'Ambush Turned', desc: 'Stun an ambusher within 2s of its fold' },
+  { id: 'patrol-breaker', label: 'Round Breaker', desc: 'Stun a patroller on its round' },
+  { id: 'deep-six', label: 'Into the Deep Six', desc: 'Clear a maze past Gloamspire' },
+  { id: 'lastlight', label: 'Lastlight Kept', desc: 'Clear the final maze of Lastlight' },
+  { id: 'endless-10', label: 'Ten Depths Down', desc: 'Reach endless depth 10' },
+  { id: 'hardcore-clear', label: 'No Map, No Mercy', desc: 'Clear a maze in hardcore mode' },
 ];
 
 export function achievementById(id) {
